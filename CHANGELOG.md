@@ -1,5 +1,24 @@
 # Histórico de versões
 
+## 1.3.0 — 2026-11-30
+
+**Registro da fila**, um quarto modo na aba Análise (o que fazia o antigo relatório de filas):
+
+- Cada passagem por uma fila, da mais nova para a mais antiga: hora, cliente, DID, evento (Atendida, Abandonou,
+  Estourou, Saiu por tecla, Fila vazia), atendente, ramal, espera, duração e para quem a ligação foi repassada.
+  Uma ligação que estoura de uma fila para outra aparece nas duas.
+- Filtros de fila, período, atendente e evento. Os cartões (entraram, atendidas, atendentes, repassadas, abandonos,
+  estouros, espera média, média de atendimento) filtram a lista. Com um atendente escolhido, os cartões passam a
+  ser dele: atendidas, repassadas, tempo total, média e espera dos clientes antes dele.
+- Exporta a lista em CSV. Quando o período inclui hoje, a tela se atualiza a cada minuto.
+- No modo **Fila**, a tabela de atendentes ganhou o ramal e a coluna **Repassadas**, e a conversa média passou a
+  contar só o tempo do atendente (antes incluía a conversa de quem recebeu o repasse).
+
+Coletor: `entrada` ganhou `ramal`, `conversa_atendente` e `repassada_para`, tirados das pernas
+`Local/<ramal>@from-queue-…;2` do CDR. As colunas são criadas na primeira execução, que reavalia o histórico
+desde `inicio_historico`. O evento `DID` do `queue_log` também passa a ser guardado (DID das ligações que ainda
+não têm o registro do tronco).
+
 ## 1.2.0 — 2026-11-30
 
 **Escuta de ligações (auditoria)**, desligada por padrão:

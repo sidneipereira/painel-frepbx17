@@ -17,6 +17,7 @@ try {
     elseif ($f === 'analise_opcoes') { exige(pode('analise')); json_saida(analise_opcoes()); }
     elseif ($f === 'analise_comp') { exige(pode('analise')); json_saida(analise_comp()); }
     elseif ($f === 'analise_fila') { exige(pode('analise')); json_saida(analise_fila()); }
+    elseif ($f === 'analise_registro') { exige(pode('analise')); json_saida(analise_registro()); }
     elseif ($f === 'analise_tronco') { exige(pode('analise') && escopo() === null); json_saida(analise_tronco()); }
     elseif ($f === 'escutar') { exige(pode('escuta')); json_saida(escutar(exige_post_csrf())); }
     elseif ($f === 'escutas') { exige(eh_admin()); json_saida(q("SELECT ts, usuario, ip, ramal_supervisor, ramal_alvo, atendente, com, resultado
@@ -630,13 +631,83 @@ function analise_fila() {
     $r['faixas'] = q("SELECT CASE WHEN espera <= 15 THEN 1 WHEN espera <= 30 THEN 2 WHEN espera <= 60 THEN 3 WHEN espera <= 120 THEN 4
                       WHEN espera <= 300 THEN 5 ELSE 6 END f, SUM(desfecho = 'ATENDIDA') a, SUM(desfecho = 'ABANDONO') b
                       $we AND fila <> '' AND desfecho IN ('ATENDIDA', 'ABANDONO') GROUP BY f", $pe)->fetchAll();
-    $r['atendentes'] = q("SELECT atendente, COUNT(*) atendidas, ROUND(AVG(conversa)) conversa_media, ROUND(AVG(espera)) espera_media,
-                          SUM(conversa) conversa_total, SUM(detalhe = 'Atendida, mas o cliente desligou em até 5s') curtas
+    // tempo do atendente: a perna dele no CDR (sem o que veio depois de um repasse); sem ela, a conversa da fila
+    $r['atendentes'] = q("SELECT atendente, MAX(ramal) ramal, COUNT(*) atendidas, ROUND(AVG(COALESCE(conversa_atendente, conversa))) conversa_media,
+                          ROUND(AVG(espera)) espera_media, SUM(COALESCE(conversa_atendente, conversa)) conversa_total,
+                          SUM(repassada_para <> '') repassadas, SUM(detalhe = 'Atendida, mas o cliente desligou em até 5s') curtas
                           $we AND desfecho = 'ATENDIDA' AND atendente <> '' GROUP BY atendente ORDER BY atendidas DESC", $pe)->fetchAll();
     list($tipo, $expr) = por_serie($P['ini'], $P['fim']);
     $r['serie_tipo'] = $tipo;
     $r['serie'] = q("SELECT $expr k, SUM(desfecho = 'ATENDIDA') atendidas, SUM(desfecho <> 'ATENDIDA') perdidas $we GROUP BY k ORDER BY k", $pe)->fetchAll();
     return $r;
+}
+
+// registro da fila, passagem a passagem (o antigo "relatorios"): cada entrada numa fila e como ela terminou ali.
+// Uma ligacao que estoura da Triagem para outra fila aparece nas duas: "Estourou" numa e "Atendida" na outra.
+function analise_registro() {
+    $P = analise_periodo('');
+    $e = escopo();
+    $fila = arg('fila');
+    $filas = mapa_status('filas');
+    if ($fila !== '' && (!isset($filas[$fila]) || ($e !== null && !in_array($fila, $e['filas'], true)))) throw new Exception('Fila sem acesso.', 400);
+    list($es, $ep) = escopo_sql('f.fila', 'fila');
+    $w = "f.ts >= ? AND f.ts < ?$es"; $p = array_merge(array($P['ini'], $P['fim']), $ep);
+    if ($fila !== '') { $w .= ' AND f.fila = ?'; $p[] = $fila; }
+    $nomes = array('CONNECT' => 'Atendida', 'ABANDON' => 'Abandonou', 'EXITWITHTIMEOUT' => 'Estourou', 'EXITWITHKEY' => 'Saiu por tecla', 'EXITEMPTY' => 'Fila vazia');
+    $entraram = (int)q("SELECT COUNT(*) FROM fila_evento f WHERE $w AND f.evento = 'ENTERQUEUE'", $p)->fetchColumn();
+    $cli = array();
+    foreach (q("SELECT f.callid, f.d2 FROM fila_evento f WHERE $w AND f.evento = 'ENTERQUEUE'", $p) as $r) $cli[$r['callid']] = $r['d2'];
+    // DID do queue_log (vem com fila NONE): serve quando a ligacao ainda nao tem o CDR do tronco
+    $did = array();
+    foreach (q("SELECT callid, d1 FROM fila_evento WHERE evento = 'DID' AND ts >= ? - INTERVAL 1 HOUR AND ts < ?", array($P['ini'], $P['fim'])) as $r) $did[$r['callid']] = $r['d1'];
+    $st = q("SELECT f.ts, f.callid, f.fila, f.agente, f.evento, f.d1, f.d2, f.d3, e.origem, e.linha, e.atendente, e.ramal,
+                    COALESCE(e.conversa_atendente, e.conversa) dur, e.repassada_para
+             FROM fila_evento f LEFT JOIN entrada e ON e.uniqueid = f.callid
+             WHERE $w AND f.evento IN ('CONNECT', 'ABANDON', 'EXITWITHTIMEOUT', 'EXITWITHKEY', 'EXITEMPTY') ORDER BY f.ts", $p);
+    $linhas = array(); $atendentes = array(); $eventos = array();
+    while ($r = $st->fetch()) {
+        $ev = $nomes[$r['evento']];
+        $at = $r['evento'] === 'CONNECT';
+        $esp = $at ? $r['d1'] : ($r['evento'] === 'EXITWITHKEY' ? $r['d2'] : $r['d3']);
+        $l = array('ts' => $r['ts'], 'fila' => $r['fila'], 'cliente' => $r['origem'] !== null && $r['origem'] !== '' ? $r['origem'] : (isset($cli[$r['callid']]) ? $cli[$r['callid']] : ''),
+                   'did' => (string)$r['linha'] !== '' ? (string)$r['linha'] : (isset($did[$r['callid']]) ? $did[$r['callid']] : ''), 'evento' => $ev,
+                   'atendente' => $at ? ($r['atendente'] !== null && $r['atendente'] !== '' ? $r['atendente'] : $r['agente']) : '',
+                   'ramal' => $at ? (string)$r['ramal'] : '', 'espera' => is_numeric($esp) ? (int)$esp : null,
+                   'duracao' => $at && $r['dur'] !== null ? (int)$r['dur'] : null, 'repassada' => $at ? (string)$r['repassada_para'] : '',
+                   'tecla' => $r['evento'] === 'EXITWITHKEY' ? $r['d1'] : '');
+        if ($l['atendente'] !== '') $atendentes[$l['atendente']] = true;
+        $eventos[$ev] = true;
+        $linhas[] = $l;
+    }
+    $ag = arg('atendente'); if ($ag !== '' && !isset($atendentes[$ag])) $ag = '';
+    $evf = arg('evento'); if ($evf !== '' && !isset($eventos[$evf])) $evf = '';
+    // os numeros seguem o atendente escolhido; a lista segue tambem o evento
+    $c = array('entraram' => $entraram, 'atendidas' => 0, 'repassadas' => 0, 'abandonos' => 0, 'estouros' => 0, 'tecla' => 0, 'vazia' => 0,
+               'tempo_total' => 0, 'espera_soma' => 0, 'espera_n' => 0, 'dur_n' => 0);
+    $lista = array();
+    foreach ($linhas as $l) {
+        if ($ag !== '' && $l['atendente'] !== $ag) continue;
+        if ($l['evento'] === 'Atendida') {
+            $c['atendidas']++;
+            if ($l['repassada'] !== '') $c['repassadas']++;
+            if ($l['duracao'] !== null) { $c['tempo_total'] += $l['duracao']; $c['dur_n']++; }
+        }
+        elseif ($l['evento'] === 'Abandonou') $c['abandonos']++;
+        elseif ($l['evento'] === 'Estourou') $c['estouros']++;
+        elseif ($l['evento'] === 'Saiu por tecla') $c['tecla']++;
+        else $c['vazia']++;
+        if ($l['espera'] !== null) { $c['espera_soma'] += $l['espera']; $c['espera_n']++; }
+        if ($evf === '' || $l['evento'] === $evf) $lista[] = $l;
+    }
+    $c['atendentes'] = count($atendentes);
+    $c['espera_media'] = $c['espera_n'] ? (int)round($c['espera_soma'] / $c['espera_n']) : null;
+    $c['atend_media'] = $c['dur_n'] ? (int)round($c['tempo_total'] / $c['dur_n']) : null;
+    $total = count($lista);
+    $lista = array_reverse(array_slice($lista, -1500)); // as 1500 mais recentes, da mais nova para a mais antiga
+    $la = array_keys($atendentes); sort($la);
+    $le = array_keys($eventos); sort($le);
+    return array('de' => $P['de'], 'ate' => $P['ate'], 'dias' => $P['dias'], 'fila' => $fila, 'atendente' => $ag, 'evento' => $evf,
+                 'numeros' => $c, 'atendentes' => $la, 'eventos' => $le, 'lista' => $lista, 'total' => $total);
 }
 
 // maior numero de chamadas simultaneas por tronco (e no total), a partir de [tronco, inicio, fim] em segundos

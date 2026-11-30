@@ -15,7 +15,7 @@ só lê os logs do Asterisk, o CDR e o cadastro do FreePBX, e consulta o AMI com
 | **Filas** | Uma fila por vez: aguardando agora, equipe, gráfico por hora, nível de serviço, alerta (com som) para espera acima de N minutos. |
 | **Entrantes** | Recebidas por período: atendidas, abandonos, desistência na URA, fora do horário, espera média/mediana/p90, por fila e por atendente, e se cada perdida foi retornada. |
 | **Saídas** | Realizadas por período: motivo de cada falha a partir do `DIALSTATUS`/`HANGUPCAUSE`, tentativas por tronco, por ramal e por tipo (local/interurbano, fixo/móvel). |
-| **Análise** | **Comparar períodos** (hoje × ontem, × mesmo dia da semana passada, semana × semana, mês × mês ou datas livres; até o mesmo horário; média por dia; por fila e por tronco), **Fila** (indicadores, mapa de calor dia da semana × hora, espera em faixas, atendentes, motivos) e **Troncos** (volume, minutos, tentativas, falhas da operadora e pico de chamadas simultâneas). |
+| **Análise** | **Comparar períodos** (hoje × ontem, × mesmo dia da semana passada, semana × semana, mês × mês ou datas livres; até o mesmo horário; média por dia; por fila e por tronco), **Fila** (indicadores, mapa de calor dia da semana × hora, espera em faixas, atendentes com repassadas, motivos), **Registro da fila** (cada passagem pela fila com evento, atendente, ramal, espera, duração e repasse; filtros por atendente e evento; CSV) e **Troncos** (volume, minutos, tentativas, falhas da operadora e pico de chamadas simultâneas). |
 | **Usuários** | Cadastro de acessos (só administrador), com restrição por fila e por aba, e a auditoria das escutas. |
 
 Todo número agregado é clicável e abre a lista das chamadas que o compõem. Entrantes e saídas exportam CSV.
@@ -43,11 +43,13 @@ Imagens geradas com dados fictícios (números, nomes, filas e troncos de exempl
 
 ![Saídas](docs/img/saidas.png)
 
-**Análise**: comparar períodos, analisar uma fila e o volume por tronco.
+**Análise**: comparar períodos, analisar uma fila, o registro de cada passagem pela fila e o volume por tronco.
 
 ![Análise · comparar períodos](docs/img/analise-comparar.png)
 
 ![Análise · fila](docs/img/analise-fila.png)
+
+![Análise · registro da fila](docs/img/analise-registro.png)
 
 ![Análise · troncos](docs/img/analise-troncos.png)
 

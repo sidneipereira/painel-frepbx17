@@ -39,7 +39,7 @@ A tabela de causas (`CAUSAS` no coletor e na API) traduz o `HANGUPCAUSE` Q.850.
 
 ### Filas — `/var/log/asterisk/queue_log`
 
-Os eventos `ENTERQUEUE`, `CONNECT`, `ABANDON`, `EXITWITHTIMEOUT`, `EXITEMPTY`, `EXITWITHKEY`,
+Os eventos `DID`, `ENTERQUEUE`, `CONNECT`, `ABANDON`, `EXITWITHTIMEOUT`, `EXITEMPTY`, `EXITWITHKEY`,
 `COMPLETEAGENT`, `COMPLETECALLER` e as transferências vão para `fila_evento`, ligados pelo `uniqueid`.
 
 ### Entrantes — `asteriskcdrdb.cdr`
@@ -60,6 +60,12 @@ Registros cujo canal é `PJSIP/<tronco>-…`, com a lista de troncos lida de `as
 
 A cada coleta as entrantes das últimas 2 h são reavaliadas (a fila pode terminar depois do CDR).
 
+Atendente, tempo e repasse: o registro principal de uma atendida na fila tem `dstchannel`
+`Local/<ramal>@from-queue-<id>;1`. Os registros do CDR com `channel` igual ao mesmo nome terminado em `;2` e
+`disposition = ANSWERED` são a perna do atendente: o de `dcontext = from-internal` dá o tempo real dele
+(`billsec` → `conversa_atendente`) e o de `from-internal-xfer` dá o destino do repasse (`dst` → `repassada_para`).
+Esses registros são lidos pelo `calldate` (a tabela `cdr` só tem índice em `uniqueid`; nada de junção por canal).
+
 ### Retornos
 
 Para as não atendidas dos últimos 35 dias, pelos 8 últimos dígitos do número:
@@ -77,13 +83,14 @@ Asterisk, que zeram a cada *Apply Config*.
 
 ## Análise
 
-`analise.js` monta a aba a partir de quatro funções da API, todas sobre o banco `painel` (o AMI não é usado):
+`analise.js` monta a aba a partir de cinco funções da API, todas sobre o banco `painel` (o AMI não é usado):
 
 | Função | Parâmetros | Devolve |
 |---|---|---|
 | `analise_opcoes` | — | filas e troncos que o usuário pode filtrar, primeiro dia com dados |
 | `analise_comp` | `de_a`, `ate_a`, `de_b`, `ate_b`, `fila`, `tronco`, `corte` | o resumo de cada período |
 | `analise_fila` | `de`, `ate`, `fila` | resumo, mapa de calor, faixas de espera, atendentes, série |
+| `analise_registro` | `de`, `ate`, `fila`, `atendente`, `evento` | números, atendentes e eventos do período, até 1500 passagens (as mais recentes) |
 | `analise_tronco` | `de`, `ate`, `tronco` | uma linha por tronco (com o pico de simultâneas) e as séries |
 
 `corte` (`HH:MM`) encerra o último dia de cada período nessa hora. Filtrar por fila recorta as entrantes
@@ -111,7 +118,7 @@ Recusas também são gravadas. Sem o registro, não há escuta.
 | `saida` | uma linha por chamada feita: ramal, número, tipo, resultado, grupo e motivo da falha, tempos |
 | `saida_tentativa` | cada tentativa por tronco de uma saída |
 | `fila_evento` | eventos do `queue_log` |
-| `entrada` | uma linha por chamada recebida: desfecho, fila, atendente, espera, conversa, retornos |
+| `entrada` | uma linha por chamada recebida: desfecho, fila, atendente, ramal, espera, conversa (e só do atendente), repasse, retornos |
 | `usuarios` | acessos ao painel (hash bcrypt, perfil, filas e abas permitidas) |
 | `login_falha` | tentativas de login erradas por IP (limpas após 1 dia) |
 | `escuta` | auditoria dos pedidos de escuta de ligações |

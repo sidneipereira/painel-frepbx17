@@ -339,7 +339,7 @@ def grava_saidas(db, prontos, nomes):
     return n
 
 # ---------------------------------------------------------------- queue_log
-EVENTOS_FILA = set(['ENTERQUEUE', 'CONNECT', 'ABANDON', 'EXITWITHTIMEOUT', 'EXITEMPTY', 'EXITWITHKEY',
+EVENTOS_FILA = set(['DID', 'ENTERQUEUE', 'CONNECT', 'ABANDON', 'EXITWITHTIMEOUT', 'EXITEMPTY', 'EXITWITHKEY',
                     'COMPLETEAGENT', 'COMPLETECALLER', 'TRANSFER', 'BLINDTRANSFER', 'ATTENDEDTRANSFER'])
 TRANSFERENCIAS = ('TRANSFER', 'BLINDTRANSFER', 'ATTENDEDTRANSFER')
 re_agente = re.compile(r'^(?:Local|PJSIP|SIP)/(\d+)')
@@ -413,6 +413,41 @@ def atualiza_troncos(st, db):
         desconhecidos.append({'canal': canal, 'chamadas': int(n), 'ultima': ult.strftime('%Y-%m-%d %H:%M:%S')})
     return todos, ativos, desconhecidos
 
+COLUNAS_ENTRADA = (
+    ("ramal", "VARCHAR(20) NOT NULL DEFAULT '' AFTER atendente"),
+    ("conversa_atendente", "INT NULL AFTER conversa"),
+    ("repassada_para", "VARCHAR(20) NOT NULL DEFAULT '' AFTER conversa_atendente"),
+)
+
+def garante_colunas(st, db):
+    """Colunas acrescentadas depois da instalacao (ramal, tempo real do atendente e repasse).
+    Ao criar, reavalia todo o historico de entrantes para preenche-las."""
+    cur = db.cursor()
+    cur.execute("SHOW COLUMNS FROM entrada")
+    tem = set(r[0] for r in cur.fetchall())
+    faltam = [(c, d) for c, d in COLUNAS_ENTRADA if c not in tem]
+    if not faltam:
+        return
+    cur.execute("ALTER TABLE entrada " + ", ".join("ADD COLUMN %s %s" % (c, d) for c, d in faltam))
+    db.commit()
+    st['entrada_desde'] = INICIO_HIST
+    sys.stderr.write('%s colunas novas em entrada: %s (reavaliando desde %s)\n' % (datetime.datetime.now(), ', '.join(c for c, d in faltam), INICIO_HIST))
+
+def pernas_fila(cur, desde):
+    """Pernas Local/<ramal>@from-queue-<id>;2 atendidas, pelo nome do canal: a de from-internal e o atendente
+    (billsec = tempo real dele); a de from-internal-xfer e o repasse (dst = para quem transferiu)."""
+    cur.execute("SELECT channel, dcontext, dst, billsec FROM asteriskcdrdb.cdr WHERE calldate >= %s"
+                " AND channel LIKE 'Local/%%@from-queue-%%;2' AND disposition = 'ANSWERED' ORDER BY calldate", (desde,))
+    pernas = {}
+    for ch, ctx, dst, bill in cur.fetchall():
+        x = pernas.setdefault(ch, {'conv': None, 'para': ''})
+        if ctx == 'from-internal-xfer':
+            if not x['para']:
+                x['para'] = dst or ''
+        elif x['conv'] is None:
+            x['conv'] = int(bill or 0)
+    return pernas
+
 def processa_entradas(st, db, filas_nome, troncos, nomes):
     desde = st.get('entrada_desde') or INICIO_HIST
     cur = db.cursor()
@@ -420,16 +455,16 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
         return 0  # nenhum tronco cadastrado ainda
     rx = '^PJSIP/(%s)-' % '|'.join(re.escape(t) for t in troncos)
     cur.execute(
-        "SELECT uniqueid, calldate, channel, did, src, dcontext, lastapp, duration, billsec"
+        "SELECT uniqueid, calldate, channel, did, src, dcontext, lastapp, duration, billsec, dstchannel"
         " FROM asteriskcdrdb.cdr WHERE calldate >= %s AND channel REGEXP %s AND dcontext <> 'from-internal-xfer'"
         " ORDER BY calldate", (desde, rx))
     linhas = cur.fetchall()
     cdr = {}
-    for u, cd, ch, did, src, ctx, app, dur, bill in linhas:
+    for u, cd, ch, did, src, ctx, app, dur, bill, dch in linhas:
         if src in ORIGENS_IGNORAR:
             continue
         if u not in cdr or dur > cdr[u][6]:
-            cdr[u] = (cd, ch, did, src, ctx, app, dur, bill)
+            cdr[u] = (cd, ch, did, src, ctx, app, dur, bill, dch or '')
     if not cdr:
         return 0
     ev = {}
@@ -439,11 +474,13 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
         if c in cdr:
             ev.setdefault(c, []).append((ts, fila, ag, e, d1, d2, d3))
     out = []
-    for u, (cd, ch, did, src, ctx, app, dur, bill) in cdr.items():
+    pernas = pernas_fila(cur, min(v[0] for v in cdr.values()))
+    for u, (cd, ch, did, src, ctx, app, dur, bill, dch) in cdr.items():
         tronco = ch.split('/', 1)[1].rsplit('-', 1)[0]
         evs = ev.get(u, [])
-        fila = atendente = detalhe = ''
+        fila = atendente = detalhe = ramal = para = ''
         espera = conversa = 0
+        conv_at = None
         entrou = [x for x in evs if x[3] == 'ENTERQUEUE']
         fim = [x for x in evs if x[3] in ('CONNECT', 'ABANDON', 'EXITWITHTIMEOUT', 'EXITEMPTY', 'EXITWITHKEY')]
         if entrou:
@@ -461,6 +498,17 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
                     except ValueError:
                         conversa = 0
                 detalhe = u'Atendida' if len(set(x[1] for x in entrou)) == 1 else u'Atendida após estouro de fila'
+                m = re.match(r'^Local/(\d+)@from-queue-[^;]+;1$', dch)
+                if m:
+                    ramal = m.group(1)
+                    pr = pernas.get(dch[:-2] + ';2')
+                    if pr:
+                        conv_at = pr['conv']
+                        para = pr['para'] if pr['para'] != ramal else ''
+                if not para:
+                    tr = [x for x in evs if x[3] in TRANSFERENCIAS and (x[4] or '').isdigit()]
+                    if tr:
+                        para = tr[-1][4]
                 if comp and comp[-1][3] == 'COMPLETECALLER' and conversa <= 5:
                     detalhe = u'Atendida, mas o cliente desligou em até 5s'
             elif ult[3] == 'ABANDON':
@@ -493,14 +541,16 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
         origem = src or ''
         norm = normaliza(origem) if digitos(origem) else ''
         out.append((u, cd, tronco[:32], (did or '')[:50], origem[:40], norm[-8:] if len(norm) >= 8 else '',
-                    desf, detalhe[:80], fila, filas_nome.get(fila, fila)[:40], atendente[:80], espera, dur, conversa))
+                    desf, detalhe[:80], fila, filas_nome.get(fila, fila)[:40], atendente[:80], espera, dur, conversa,
+                    ramal[:20], conv_at, para[:20]))
     for i in range(0, len(out), 500):
         cur.executemany(
-            "INSERT INTO entrada (uniqueid,inicio,tronco,linha,origem,num8,desfecho,detalhe,fila,fila_nome,atendente,espera,duracao,conversa)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+            "INSERT INTO entrada (uniqueid,inicio,tronco,linha,origem,num8,desfecho,detalhe,fila,fila_nome,atendente,espera,duracao,conversa,"
+            "ramal,conversa_atendente,repassada_para) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
             " ON DUPLICATE KEY UPDATE inicio=VALUES(inicio),tronco=VALUES(tronco),linha=VALUES(linha),origem=VALUES(origem),"
             "num8=VALUES(num8),desfecho=VALUES(desfecho),detalhe=VALUES(detalhe),fila=VALUES(fila),fila_nome=VALUES(fila_nome),"
-            "atendente=VALUES(atendente),espera=VALUES(espera),duracao=VALUES(duracao),conversa=VALUES(conversa)",
+            "atendente=VALUES(atendente),espera=VALUES(espera),duracao=VALUES(duracao),conversa=VALUES(conversa),"
+            "ramal=VALUES(ramal),conversa_atendente=VALUES(conversa_atendente),repassada_para=VALUES(repassada_para)",
             out[i:i + 500])
     db.commit()
     # na proxima execucao basta reavaliar as ultimas 2 horas
@@ -561,6 +611,7 @@ def main():
 
     n_q = processa_queue_log(st, db)
     troncos, troncos_ativos, desconhecidos = atualiza_troncos(st, db)
+    garante_colunas(st, db)
     n_e = processa_entradas(st, db, filas_nome, troncos, nomes)
     atualiza_retornos(db)
     db.cursor().execute("DELETE FROM login_falha WHERE ts < NOW() - INTERVAL 1 DAY")

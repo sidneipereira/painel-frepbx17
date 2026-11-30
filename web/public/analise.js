@@ -1,4 +1,4 @@
-// Aba "Análise": comparar períodos, analisar uma fila e o volume por tronco.
+// Aba "Análise": comparar períodos, analisar uma fila, o registro de cada passagem pela fila e o volume por tronco.
 // Usa as peças de app.js (window.Painel) e a mesma gaveta de detalhes: todo número leva às chamadas.
 (function () {
   'use strict';
@@ -10,7 +10,7 @@
   var DS_LONGO = ['', 'domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
   var ORDEM_DS = [2, 3, 4, 5, 6, 7, 1];                                        // segunda primeiro
   var FAIXAS = ['', 'até 15s', '16 a 30s', '31 a 60s', '1 a 2 min', '2 a 5 min', 'mais de 5 min'];
-  var MODOS = [['comp', 'Comparar períodos'], ['fila', 'Fila'], ['tronco', 'Troncos']];
+  var MODOS = [['comp', 'Comparar períodos'], ['fila', 'Fila'], ['registro', 'Registro da fila'], ['tronco', 'Troncos']];
   var PRESETS = [
     ['dia', 'Hoje × ontem'], ['dia_sem', 'Hoje × mesmo dia da semana passada'], ['ontem', 'Ontem × anteontem'],
     ['ontem_sem', 'Ontem × mesmo dia da semana anterior'], ['semana', 'Esta semana × semana passada'],
@@ -24,6 +24,7 @@
   var st = {
     comp: { p: 'dia', fila: '', tronco: '', media: false, corte: true },
     fila: { p: '7d', fila: '' },
+    registro: { p: 'hoje', fila: '', atendente: '', evento: '' },
     tronco: { p: '7d', tronco: '' }
   };
 
@@ -228,6 +229,10 @@
         '<label class="chk"><input type="checkbox" id="an-media"' + (c.media ? ' checked' : '') + '> média por dia</label></div>';
     } else if (modo === 'fila') {
       h += '<div class="filtros an-filtros">' + selFilas('an-fila', st.fila.fila) + botoesPeriodo(st.fila.p) + '</div>';
+    } else if (modo === 'registro') {
+      h += '<div class="filtros an-filtros">' + selFilas('an-fila', st.registro.fila) +
+        '<label>Atendente <select id="an-reg-ag"><option value="">Todos</option></select></label>' +
+        '<label>Evento <select id="an-reg-ev"><option value="">Todos</option></select></label>' + botoesPeriodo(st.registro.p) + '</div>';
     } else {
       h += '<div class="filtros an-filtros">' + selTroncos('an-tronco', st.tronco.tronco) + botoesPeriodo(st.tronco.p) + '</div>';
     }
@@ -258,12 +263,15 @@
       var s = st[modo];
       s.faixa = [$('.an-de', sec).value, $('.an-ate', sec).value];
       prm = { f: 'analise_' + modo, de: s.faixa[0], ate: s.faixa[1] };
-      if (modo === 'fila') prm.fila = s.fila; else prm.tronco = s.tronco;
+      if (modo === 'fila') prm.fila = s.fila;
+      else if (modo === 'registro') { prm.fila = s.fila; prm.atendente = s.atendente; prm.evento = s.evento; }
+      else prm.tronco = s.tronco;
     }
     P.api(prm).then(function (d) {
       if (minha !== carregando) return;
       d.corte = prm.corte || '';
-      corpo.innerHTML = modo === 'comp' ? desenhaComp(d) : modo === 'fila' ? desenhaFila(d) : desenhaTronco(d);
+      corpo.innerHTML = modo === 'comp' ? desenhaComp(d) : modo === 'fila' ? desenhaFila(d) : modo === 'registro' ? desenhaRegistro(d) : desenhaTronco(d);
+      agendaRegistro(d);
     }).catch(function (e) {
       if (minha === carregando) corpo.innerHTML = '<div class="aviso">Falha ao carregar: ' + esc(e.message) + '</div>';
     });
@@ -482,8 +490,9 @@
       return { rot: m.detalhe, tag: P.DESFECHO[m.desfecho], n: m.n, det: D(m.detalhe, filtroMotivo(m)) };
     });
     var atend = tabela([
-      { t: 'Atendente', v: function (r) { return esc(r.atendente); } },
+      { t: 'Atendente', v: function (r) { return esc(r.atendente) + (r.ramal ? ' <small class="mudo">' + esc(r.ramal) + '</small>' : ''); } },
       { t: 'Atendidas', n: 1, v: function (r) { return lk(n(r.atendidas), D('Atendidas por ' + r.atendente, { atendente: r.atendente, desfecho: 'ATENDIDA' })) + ' <span class="mudo">' + fmtP(taxa(+r.atendidas, at)) + '</span>'; } },
+      { t: 'Repassadas', n: 1, v: function (r) { return +r.repassadas ? n(r.repassadas) + ' <span class="mudo">' + fmtP(taxa(+r.repassadas, +r.atendidas)) + '</span>' : '<span class="mudo">0</span>'; } },
       { t: 'Espera média', n: 1, v: function (r) { return dur(r.espera_media); } },
       { t: 'Conversa média', n: 1, v: function (r) { return dur(r.conversa_media); } },
       { t: 'Tempo em conversa', n: 1, v: function (r) { return dur(r.conversa_total); } },
@@ -545,6 +554,89 @@
     return h;
   }
 
+  // ------------------------------------------------------------ registro da fila (cada passagem pela fila)
+  var EV_NIVEL = { 'Atendida': 'ok', 'Abandonou': 'critico', 'Estourou': 'alerta', 'Saiu por tecla': 'neutro', 'Fila vazia': 'alerta' };
+  var tReg = null, ultimoReg = null;
+  function opcoes(id, lista, valor, todos) {
+    var el = $('#' + id);
+    if (!el) return;
+    el.innerHTML = '<option value="">' + esc(todos) + '</option>' + lista.map(function (x) {
+      return '<option value="' + esc(x) + '"' + (x === valor ? ' selected' : '') + '>' + esc(x) + '</option>';
+    }).join('');
+  }
+  function desenhaRegistro(d) {
+    ultimoReg = d;
+    var c = d.numeros, multi = d.de !== d.ate, ag = d.atendente;
+    st.registro.atendente = ag; st.registro.evento = d.evento;
+    opcoes('an-reg-ag', d.atendentes, ag, 'Todos (' + d.atendentes.length + ')');
+    opcoes('an-reg-ev', d.eventos, d.evento, 'Todos');
+    var nome = d.fila ? (OP.filas[d.fila] || d.fila) : (OP.restrito ? 'Todas as minhas filas' : 'Todas as filas');
+    var h = '<div class="an-periodos"><span><b>' + esc(nome) + '</b></span><span>' + esc(rotPer(d.de, d.ate)) + '</span>' +
+      (ag ? '<span>números de <b>' + esc(ag) + '</b></span>' : '') + (d.evento ? '<span>lista só com <b>' + esc(d.evento) + '</b></span>' : '') +
+      (d.ate === OP.hoje ? '<span class="mudo">atualiza sozinho a cada minuto</span>' : '') + '</div>' + avisoHistorico([['o período', d.de]]);
+    // cartao que filtra a lista pelo evento
+    var T = function (rot, val, det, ev, cls) {
+      return ev && val !== '0' ? '<button class="tile' + (cls ? ' ' + cls : '') + '" data-an-reg-ev="' + esc(ev) + '"><span class="rot">' + esc(rot) + '</span><span class="val">' + val +
+        '</span><span class="det">' + (det || '&nbsp;') + '</span><span class="ver">Ver na lista ›</span></button>' : P.tileEstatico(rot, val, det, cls);
+    };
+    h += '<div class="tiles">';
+    if (!ag) {
+      h += T('Entraram', n(c.entraram), 'passagens pela fila', '') +
+        T('Atendidas', n(c.atendidas), fmtP(taxa(c.atendidas, c.entraram)) + ' das que entraram', 'Atendida') +
+        T('Atendentes', n(c.atendentes), 'atenderam no período', '') +
+        T('Repassadas', n(c.repassadas), fmtP(taxa(c.repassadas, c.atendidas)) + ' das atendidas', '') +
+        T('Abandonos', n(c.abandonos), 'desistiram esperando', 'Abandonou', c.abandonos ? 'ruim' : '') +
+        T('Estouros', n(c.estouros), 'tempo da fila esgotou', 'Estourou', c.estouros ? 'atencao' : '') +
+        (c.tecla ? T('Saíram por tecla', n(c.tecla), '', 'Saiu por tecla') : '') +
+        (c.vazia ? T('Fila vazia', n(c.vazia), 'sem atendente logado', 'Fila vazia', 'atencao') : '') +
+        T('Espera média', c.espera_media == null ? '—' : dur(c.espera_media), 'de todas as passagens', '') +
+        T('Média de atendimento', c.atend_media == null ? '—' : dur(c.atend_media), 'tempo do atendente, sem o repasse', '');
+    } else {
+      h += T('Atendidas', n(c.atendidas), '', 'Atendida') +
+        T('Repassadas', n(c.repassadas), fmtP(taxa(c.repassadas, c.atendidas)) + ' das atendidas', '') +
+        T('Tempo total', dur(c.tempo_total), 'em atendimento', '') +
+        T('Média de atendimento', c.atend_media == null ? '—' : dur(c.atend_media), '', '') +
+        T('Espera antes dele', c.espera_media == null ? '—' : dur(c.espera_media), 'média dos clientes que ele atendeu', '');
+    }
+    h += '</div>';
+    var cols = [];
+    if (multi) cols.push({ t: 'Data', v: function (r) { return '<span class="mudo">' + esc(br(r.ts.substr(0, 10))) + '</span>'; } });
+    cols.push({ t: 'Hora', v: function (r) { return esc(r.ts.substr(11, 8)); } });
+    if (!d.fila) cols.push({ t: 'Fila', v: function (r) { return esc(OP.filas[r.fila] || r.fila); } });
+    cols.push(
+      { t: 'Cliente', v: function (r) { return esc(r.cliente); } },
+      { t: 'DID', v: function (r) { return '<span class="mudo">' + esc(r.did) + '</span>'; } },
+      { t: 'Evento', v: function (r) { return P.estado(EV_NIVEL[r.evento] || 'neutro', r.evento + (r.tecla ? ' ' + r.tecla : '')); } },
+      { t: 'Atendente', v: function (r) { return r.atendente ? '<button type="button" class="link" data-an-reg-ag="' + esc(r.atendente) + '">' + esc(r.atendente) + '</button>' : ''; } },
+      { t: 'Ramal', v: function (r) { return '<span class="mudo">' + esc(r.ramal) + '</span>'; } },
+      { t: 'Espera', n: 1, v: function (r) { return r.espera == null ? '—' : dur(r.espera); } },
+      { t: 'Duração', n: 1, v: function (r) { return r.duracao == null ? '—' : dur(r.duracao); } },
+      { t: 'Repassada para', v: function (r) { return r.repassada ? esc(r.repassada) : ''; } });
+    var sub = d.total > d.lista.length ? 'mostrando as ' + n(d.lista.length) + ' mais recentes de ' + n(d.total) + '; reduza o período para ver o resto' : n(d.total) + ' registros, do mais novo para o mais antigo';
+    h += '<div class="secao">' + cartao('Passagens pela fila', '<div class="rolagem" style="max-height:640px">' +
+      tabela(cols, d.lista, 'Nenhum registro para este filtro.') + '</div>',
+      { semPad: true, sub: sub + ' · <button type="button" class="link" data-an-reg-csv>exportar CSV</button>' }) + '</div>';
+    return h;
+  }
+  function csvRegistro() {
+    var d = ultimoReg; if (!d) return;
+    var c = function (v) { v = v == null ? '' : String(v); return /[";\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var l = [['data', 'hora', 'fila', 'cliente', 'did', 'evento', 'atendente', 'ramal', 'espera_s', 'duracao_s', 'repassada_para'].join(';')];
+    d.lista.slice().reverse().forEach(function (r) {
+      l.push([r.ts.substr(0, 10), r.ts.substr(11, 8), r.fila, r.cliente, r.did, r.evento + (r.tecla ? ' ' + r.tecla : ''), r.atendente, r.ramal, r.espera, r.duracao, r.repassada].map(c).join(';'));
+    });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + l.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'registro-fila-' + (d.fila || 'todas') + '-' + d.de + (d.ate !== d.de ? '-a-' + d.ate : '') + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+  // periodo que inclui hoje: recarrega a cada minuto enquanto a tela estiver aberta
+  function agendaRegistro(d) {
+    clearTimeout(tReg);
+    if (modo !== 'registro' || d.ate !== OP.hoje) return;
+    tReg = setTimeout(function () { if (modo === 'registro' && !sec.hidden && !document.hidden) carrega(); else agendaRegistro(d); }, 60000);
+  }
+
   // ------------------------------------------------------------ eventos
   sec.addEventListener('click', function (e) {
     var b = e.target.closest('[data-an-modo]');
@@ -560,6 +652,11 @@
       if (modo !== 'comp') { st[modo].p = 'custom'; $$('[data-an-p]', sec).forEach(function (o) { o.setAttribute('aria-pressed', 'false'); }); }
       carrega(); return;
     }
+    b = e.target.closest('[data-an-reg-ev]');
+    if (b) { st.registro.evento = b.dataset.anRegEv; carrega(); return; }
+    b = e.target.closest('[data-an-reg-ag]');
+    if (b) { st.registro.atendente = b.dataset.anRegAg; st.registro.evento = ''; carrega(); return; }
+    if (e.target.closest('[data-an-reg-csv]')) { csvRegistro(); return; }
     b = e.target.closest('[data-an-ir-fila]');
     if (b) { st.fila.fila = b.dataset.anIrFila; modo = 'fila'; localStorage.setItem('painel-analise-modo', modo); monta(); carrega(); return; }
     b = e.target.closest('[data-an-ir-tronco]');
@@ -568,7 +665,9 @@
   sec.addEventListener('change', function (e) {
     var t = e.target;
     if (t.id === 'an-preset') { st.comp.p = t.value; $('.an-custom', sec).hidden = t.value !== 'custom'; if (t.value !== 'custom') carrega(); }
-    else if (t.id === 'an-fila') { st[modo].fila = t.value; carrega(); }
+    else if (t.id === 'an-fila') { st[modo].fila = t.value; if (modo === 'registro') st.registro.atendente = ''; carrega(); }
+    else if (t.id === 'an-reg-ag') { st.registro.atendente = t.value; carrega(); }
+    else if (t.id === 'an-reg-ev') { st.registro.evento = t.value; carrega(); }
     else if (t.id === 'an-tronco') { st[modo].tronco = t.value; carrega(); }
     else if (t.id === 'an-corte') { st.comp.corte = t.checked; carrega(); }
     else if (t.id === 'an-media') { st.comp.media = t.checked; carrega(); }
