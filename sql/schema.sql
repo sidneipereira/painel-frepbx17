@@ -99,3 +99,18 @@ CREATE TABLE IF NOT EXISTS coletor_status (
   v           TEXT         NOT NULL,
   atualizado  DATETIME     NOT NULL
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+-- auditoria: cada pedido de escuta de ligacao (inclusive os recusados)
+CREATE TABLE IF NOT EXISTS escuta (
+  id                BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  ts                DATETIME     NOT NULL,
+  usuario           VARCHAR(40)  NOT NULL,
+  ip                VARCHAR(45)  NOT NULL DEFAULT '',
+  ramal_supervisor  VARCHAR(20)  NOT NULL DEFAULT '',
+  ramal_alvo        VARCHAR(20)  NOT NULL DEFAULT '',
+  atendente         VARCHAR(80)  NOT NULL DEFAULT '',
+  com               VARCHAR(40)  NOT NULL DEFAULT '',
+  canal             VARCHAR(80)  NOT NULL DEFAULT '',
+  resultado         VARCHAR(120) NOT NULL,
+  KEY ix_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;

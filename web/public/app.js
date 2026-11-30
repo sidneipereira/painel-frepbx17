@@ -119,17 +119,18 @@
       var cx = pe + aw * i + aw / 2, x = cx - bw / 2, a = +s.a, b = +s.b, ya = y(a), yb = y(a + b);
       if (a > 0) g += barra(x, ya, bw, y(0) - ya, 'var(--serie-1)', b === 0);
       if (b > 0) g += barra(x, yb, bw, Math.max(1, ya - yb - (a > 0 ? 2 : 0)), 'var(--serie-2)', true);
-      var rot = tipo === 'hora' ? s.k.substr(11, 2) + 'h' : s.k.substr(8, 2) + '/' + s.k.substr(5, 2);
+      // tipo: 'hora' (data e hora), 'hd' (hora do dia, sem data) ou 'dia'
+      var rot = tipo === 'dia' ? s.k.substr(8, 2) + '/' + s.k.substr(5, 2) : s.k.substr(11, 2) + 'h';
       if (i % cada === 0) g += '<text x="' + cx + '" y="' + (H - 6) + '" text-anchor="middle">' + rot + '</text>';
-      var tit = tipo === 'hora' ? dataHora(s.k) : s.k.substr(8, 2) + '/' + s.k.substr(5, 2);
+      var tit = tipo === 'hora' ? dataHora(s.k) : tipo === 'hd' ? 'Das ' + s.k.substr(11, 2) + 'h às ' + s.k.substr(11, 2) + ':59' : s.k.substr(8, 2) + '/' + s.k.substr(5, 2);
       g += '<rect class="alvo' + (detFn ? ' clicavel' : '') + '" x="' + (pe + aw * i) + '" y="' + pt + '" width="' + aw + '" height="' + (H - pt - pb) +
-        '" data-dica="' + esc('<b>' + tit + '</b><br>' + rotA + ': ' + a + '<br>' + rotB + ': ' + b + '<br>Total: ' + (a + b) + (detFn ? '<br>clique para ver as chamadas' : '')) + '"' +
+        '" data-dica="' + esc('<b>' + tit + '</b><br>' + rotA + ': ' + n(a) + '<br>' + rotB + ': ' + n(b) + '<br>Total: ' + n(Math.round((a + b) * 10) / 10) + (detFn ? '<br>clique para ver as chamadas' : '')) + '"' +
         (detFn ? ' ' + detAttr(detFn(s, tit)) : '') + '/>';
     });
     g += '<line class="base" x1="' + pe + '" x2="' + (W - pd) + '" y1="' + y(0) + '" y2="' + y(0) + '"/>';
     return '<div class="legenda"><span style="--c:var(--serie-1)">' + esc(rotA) + '</span><span style="--c:var(--serie-2)">' + esc(rotB) +
       '</span></div><svg class="grafico" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none" role="img" aria-label="' +
-      esc(rotA + ' e ' + rotB + ' por ' + tipo) + '">' + g + '</svg>';
+      esc(rotA + ' e ' + rotB + ' por ' + (tipo === 'hd' ? 'hora do dia' : tipo)) + '">' + g + '</svg>';
   }
   function barra(x, y, w, h, cor, arred) {
     if (h <= 0) return '';
@@ -163,6 +164,7 @@
     history.replaceState(null, '', '#' + a);
     if (a === 'vivo' || a === 'filas') { desenhaAoVivo(); atualizaVivo(); }
     else if (a === 'usuarios') carregaUsuarios();
+    else if (a === 'analise') { if (window.PainelAnalise) window.PainelAnalise.mostra(); }
     else if (!estadoPeriodo[a].carregado || rolarPara) carregaPeriodo(a, rolarPara);
   }
   $$('.abas button').forEach(function (b) { b.addEventListener('click', function () { mostraAba(b.dataset.aba); }); });
@@ -199,6 +201,34 @@
       setTimeout(fechaModal, 1200);
     }).catch(function (er) { msg.className = 'msg erro'; msg.textContent = er.message; });
   });
+
+  // ============================================================ escuta de ligacoes (auditoria)
+  var ESCUTA = document.body.dataset.escuta === '1';
+  if (ESCUTA) {
+    var mEsc = $('#modal-escuta'), fEsc = $('#form-escuta'), alvoEsc = null, tEsc = null;
+    var fechaEscuta = function () { clearTimeout(tEsc); mEsc.hidden = true; alvoEsc = null; $('.msg', fEsc).textContent = ''; $('[type=submit]', fEsc).disabled = false; };
+    document.addEventListener('click', function (e) {
+      var b = e.target.closest ? e.target.closest('[data-escutar]') : null;
+      if (!b) return;
+      alvoEsc = b.getAttribute('data-escutar');
+      $('#escuta-alvo').textContent = b.getAttribute('data-nome') + ' (ramal ' + alvoEsc + ') com ' + b.getAttribute('data-com');
+      fEsc.ramal.value = localStorage.getItem('painel-meu-ramal') || '';
+      mEsc.hidden = false; fEsc.ramal.focus();
+    });
+    $('[data-fechar]', fEsc).addEventListener('click', fechaEscuta);
+    mEsc.addEventListener('click', function (e) { if (e.target === mEsc) fechaEscuta(); });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !mEsc.hidden) fechaEscuta(); });
+    fEsc.addEventListener('submit', function (e) {
+      e.preventDefault();
+      var msg = $('.msg', fEsc), r = fEsc.ramal.value.trim(), bt = $('[type=submit]', fEsc);
+      localStorage.setItem('painel-meu-ramal', r);
+      msg.className = 'msg'; msg.textContent = 'Chamando o seu ramal…'; bt.disabled = true;
+      apiPost('escutar', { alvo: alvoEsc, ramal: r }).then(function (x) {
+        msg.className = 'msg ok'; msg.textContent = 'O ramal ' + x.ramal + ' está tocando. Atenda para ouvir a ligação de ' + x.atendente + '.';
+        tEsc = setTimeout(fechaEscuta, 6000);
+      }).catch(function (er) { bt.disabled = false; msg.className = 'msg erro'; msg.textContent = er.message; });
+    });
+  }
 
   // ============================================================ gaveta de detalhes (dados ao vivo)
   var gaveta = $('#gaveta'), gavetaFundo = $('#gaveta-fundo'), gavetaTipo = null, ultimoVivo = null;
@@ -589,7 +619,10 @@
       { t: 'Agora', v: function (l) { return '<span class="mudo">' + l.agora + '</span>'; } },
       { t: 'Atendidas hoje', n: 1, v: function (l) { return lk(n(l.qtd), l.qtd && D('entrada', 'Atendidas hoje · ' + l.a.nome, { fila: f.fila, atendente: l.a.nome, desfecho: 'ATENDIDA' }, { hoje: 1 })); } },
       { t: 'Conversa média', n: 1, v: function (l) { return l.conv != null ? dur(l.conv) : '<span class="mudo">—</span>'; } }
-    ], linhas, 'Nenhum atendente nesta fila.', function (l) { return l.off ? 'mudo' : ''; });
+    ].concat(ESCUTA ? [{ t: 'Escuta', v: function (l) {
+      return !l.off && l.a.com && l.a.estado === 'em conversa' ? '<button class="btn peq btn-escuta" type="button" data-escutar="' + esc(l.a.ramal) +
+        '" data-nome="' + esc(l.a.nome) + '" data-com="' + esc(l.a.com) + '" title="Ouvir esta ligação no seu ramal">🎧 Escutar</button>' : '';
+    } }] : []), linhas, 'Nenhum atendente nesta fila.', function (l) { return l.off ? 'mudo' : ''; });
 
     // alertas de todas as filas que o usuario ve (cada fila com o seu limite)
     var alertas = [], chaves = {};
@@ -911,7 +944,8 @@
   }
   function resumoAcesso(u, d) {
     if (u.perfil === 'admin') return '<span class="mudo">tudo (administrador)</span>';
-    var abas = (u.abas || '').split(',').filter(Boolean).map(function (a) { return esc((d.abas || {})[a] || a); }).join(', ');
+    var nomes = Object.assign({}, d.abas || {}, d.extras || {});
+    var abas = (u.abas || '').split(',').filter(Boolean).map(function (a) { return esc(nomes[a] || a); }).join(', ');
     return abas + '<br><span class="mudo">Filas: </span>' + (u.filas ? nomesFilas(u, d.filas || {}) : '<span class="espera-alta">todas (defina as filas)</span>');
   }
   function desenhaUsuarios(d) {
@@ -925,6 +959,7 @@
       '<button class="btn pri" type="submit">Criar usuário</button>' +
       '<fieldset class="campo-filas" id="novo-acesso"><legend>Acesso <span class="mudo">(o usuário só vê os dados das filas marcadas)</span></legend>' +
       '<div class="sub-rot">Telas</div>' + escolhaAbas(abas, Object.keys(abas), 'nova-aba') +
+      '<div class="sub-rot">Permissões</div>' + escolhaAbas(d.extras || {}, [], 'nova-aba') +
       '<div class="sub-rot">Filas</div>' + escolhaFilas(mapa, [], 'nova-fila') + '</fieldset></form><p class="msg" id="msg-novo" role="status"></p>' +
       (senhaMostrada ? '<div class="senha-nova">' + senhaMostrada + '</div>' : '');
     var lista = tabela([
@@ -934,6 +969,7 @@
       { t: 'Acesso', v: function (u) {
         if (+editandoFilas === +u.id) {
           return '<div class="editor-filas" data-editor="' + u.id + '"><div class="sub-rot">Telas</div>' + escolhaAbas(abas, (u.abas || '').split(','), 'aba-' + u.id) +
+            '<div class="sub-rot">Permissões</div>' + escolhaAbas(d.extras || {}, (u.abas || '').split(','), 'aba-' + u.id) +
             '<div class="sub-rot">Filas</div>' + escolhaFilas(mapa, u.filas ? u.filas.split(',') : [], 'fila-' + u.id) +
             '<div class="linha-acoes"><button class="btn peq pri" data-u="' + u.id + '" data-op="acesso-salvar">Salvar</button>' +
             '<button class="btn peq" data-u="' + u.id + '" data-op="acesso-cancelar">Cancelar</button></div></div>';
@@ -953,7 +989,19 @@
     ], d.lista, 'Nenhum usuário.', function (u) { return +u.ativo ? '' : 'mudo'; });
     $('#aba-usuarios').innerHTML = cartao('Novo usuário', form, { sub: 'sem senha digitada, o painel gera uma e mostra uma única vez' }) +
       '<div class="secao">' + cartao('Usuários de acesso', '<p class="msg" id="msg-lista" role="status" style="padding:0 16px"></p>' + lista,
-        { semPad: true, sub: d.lista.length + ' cadastrados' }) + '</div>';
+        { semPad: true, sub: d.lista.length + ' cadastrados' }) + '</div>' +
+      '<div class="secao">' + cartao('Escutas de ligações', '<div class="rolagem" id="lista-escutas"><p class="vazio">Carregando…</p></div>',
+        { semPad: true, sub: 'auditoria: cada pedido de escuta, aceito ou recusado (últimos 300)' }) + '</div>';
+    api({ f: 'escutas' }).then(function (l) {
+      $('#lista-escutas').innerHTML = tabela([
+        { t: 'Quando', v: function (x) { return dataHora(x.ts); } },
+        { t: 'Quem escutou', v: function (x) { return esc(x.usuario) + ' <small class="mudo">' + esc(x.ip) + '</small>'; } },
+        { t: 'No ramal', v: function (x) { return esc(x.ramal_supervisor); } },
+        { t: 'Atendente', v: function (x) { return esc(x.atendente || '') + ' <small class="mudo">' + esc(x.ramal_alvo) + '</small>'; } },
+        { t: 'Com', v: function (x) { return esc(x.com); } },
+        { t: 'Resultado', v: function (x) { return x.resultado === 'ramal chamado' ? estado('ok', 'ramal chamado') : '<span class="mudo">' + esc(x.resultado) + '</span>'; } }
+      ], l, 'Nenhuma escuta registrada.');
+    }).catch(function (e) { $('#lista-escutas').innerHTML = '<div class="aviso">' + esc(e.message) + '</div>'; });
     senhaMostrada = '';
     var fN = $('#form-novo');
     fN.elements.perfil.addEventListener('change', function () { $('#novo-acesso').hidden = fN.elements.perfil.value === 'admin'; });
@@ -1004,6 +1052,14 @@
       carregaUsuarios();
     }).catch(function (er) { msg.className = 'msg erro'; msg.textContent = er.message; });
   });
+
+  // ============================================================ peças usadas por analise.js
+  window.Painel = {
+    $: $, $$: $$, esc: esc, n: n, pct: pct, dur: dur, dataHora: dataHora, hora: hora, iso: iso, api: api, estado: estado,
+    cartao: cartao, tabela: tabela, lk: lk, detAttr: detAttr, tileDet: tileDet, tileEstatico: tileEstatico,
+    grafEmpilhado: grafEmpilhado, barrasH: barrasH, intervalo: intervalo, abreDetalhe: abreDetalhe,
+    DESFECHO: DESFECHO, GRUPO: GRUPO, RESTRITO: RESTRITO
+  };
 
   // ============================================================ inicio
   var inicial = (location.hash || '#vivo').substr(1);

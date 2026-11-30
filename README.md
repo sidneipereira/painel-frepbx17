@@ -15,10 +15,45 @@ só lê os logs do Asterisk, o CDR e o cadastro do FreePBX, e consulta o AMI com
 | **Filas** | Uma fila por vez: aguardando agora, equipe, gráfico por hora, nível de serviço, alerta (com som) para espera acima de N minutos. |
 | **Entrantes** | Recebidas por período: atendidas, abandonos, desistência na URA, fora do horário, espera média/mediana/p90, por fila e por atendente, e se cada perdida foi retornada. |
 | **Saídas** | Realizadas por período: motivo de cada falha a partir do `DIALSTATUS`/`HANGUPCAUSE`, tentativas por tronco, por ramal e por tipo (local/interurbano, fixo/móvel). |
-| **Usuários** | Cadastro de acessos (só administrador), com restrição por fila e por aba. |
+| **Análise** | **Comparar períodos** (hoje × ontem, × mesmo dia da semana passada, semana × semana, mês × mês ou datas livres; até o mesmo horário; média por dia; por fila e por tronco), **Fila** (indicadores, mapa de calor dia da semana × hora, espera em faixas, atendentes, motivos) e **Troncos** (volume, minutos, tentativas, falhas da operadora e pico de chamadas simultâneas). |
+| **Usuários** | Cadastro de acessos (só administrador), com restrição por fila e por aba, e a auditoria das escutas. |
 
 Todo número agregado é clicável e abre a lista das chamadas que o compõem. Entrantes e saídas exportam CSV.
 Tema claro e escuro.
+
+## Telas
+
+Imagens geradas com dados fictícios (números, nomes, filas e troncos de exemplo).
+
+**Ao vivo**: troncos, indicadores do dia, chamadas em curso, filas e perdidas para retornar.
+
+![Ao vivo](docs/img/ao-vivo.png)
+
+**Filas**: uma fila por vez, com alerta de espera, gráfico do dia e atendentes.
+
+![Filas](docs/img/filas.png)
+
+**Escuta de ligações**: botão ao lado do atendente em conversa; o ramal do supervisor toca e ele só ouve.
+
+![Escuta](docs/img/escuta.png)
+
+**Entrantes** e **Saídas**: período livre, motivos, filas, troncos, ramais e a lista das chamadas.
+
+![Entrantes](docs/img/entrantes.png)
+
+![Saídas](docs/img/saidas.png)
+
+**Análise**: comparar períodos, analisar uma fila e o volume por tronco.
+
+![Análise · comparar períodos](docs/img/analise-comparar.png)
+
+![Análise · fila](docs/img/analise-fila.png)
+
+![Análise · troncos](docs/img/analise-troncos.png)
+
+**Usuários**: acesso por tela e por fila, permissão de escuta e a auditoria das escutas.
+
+![Usuários](docs/img/usuarios.png)
 
 ## Requisitos
 
@@ -64,6 +99,15 @@ php /opt/painel-telefonia/usuario.php desativar maria.silva
 php /opt/painel-telefonia/usuario.php listar
 ```
 
+### Escuta de ligações (opcional)
+
+Com `sudo ./ativar-escuta.sh`, quem tiver a permissão "Escutar ligações" vê, na aba Filas, um botão **Escutar**
+ao lado de cada atendente em conversa. O painel liga para o ramal informado pelo supervisor e, ao atender, ele
+ouve a ligação sem poder falar e sem o atendente ser avisado. Cada pedido fica registrado e aparece ao
+administrador na aba Usuários. Confira as regras da sua empresa e a LGPD antes de ligar: em geral o cliente e
+os atendentes devem saber que as ligações podem ser monitoradas (por exemplo, no aviso da URA).
+
+A aba **Análise** é liberada por usuário (marque "Análise" em Telas); administradores já a veem.
 Um usuário comum pode ser limitado a algumas filas: ele passa a ver só as entrantes dessas filas, as saídas
 dos ramais que são membros delas, e não vê o estado dos troncos.
 
@@ -101,10 +145,12 @@ coletor/coletor.py      coletor incremental (logs + CDR -> banco)
 sql/schema.sql          tabelas do banco "painel"
 cli/usuario.php         cadastro de usuários pela linha de comando
 web/lib/lib.php         sessão, login, permissões, cliente AMI (fica fora da pasta pública)
-web/public/             páginas, API JSON, JS e CSS (sem dependências externas)
-config/*.ini.example    modelos da configuração
+web/public/             páginas, API JSON, JS (app.js, analise.js) e CSS, sem dependências externas
+config/*.ini.example    modelos da configuração (a escuta acrescenta escuta_ami_* ao painel.ini)
 instalar.sh             instala/atualiza
+ativar-escuta.sh        liga/desliga a escuta de ligações (usuário próprio do AMI)
 desinstalar.sh          remove
+docs/                   arquitetura, segurança e as imagens das telas
 ```
 
 ## Limitações conhecidas

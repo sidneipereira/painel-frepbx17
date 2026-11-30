@@ -63,7 +63,9 @@ function logado() {
 function eh_admin() { return isset($_SESSION['perfil']) && $_SESSION['perfil'] === 'admin'; }
 
 // abas do painel e o que cada usuario pode abrir (administrador abre tudo)
-function abas_todas() { return array('vivo' => 'Ao vivo', 'filas' => 'Filas', 'entrada' => 'Entrantes', 'saida' => 'Saídas'); }
+function abas_todas() { return array('vivo' => 'Ao vivo', 'filas' => 'Filas', 'entrada' => 'Entrantes', 'saida' => 'Saídas', 'analise' => 'Análise'); }
+// permissoes que nao sao abas (marcadas junto com as telas, no mesmo campo usuarios.abas)
+function permissoes_extras() { return array('escuta' => 'Escutar ligações (auditoria)'); }
 function pode($aba) {
     if (eh_admin()) return true;
     $l = isset($_SESSION['abas']) ? explode(',', $_SESSION['abas']) : array();
@@ -178,12 +180,14 @@ function tenta_login($login, $senha) {
 // ------------------------------------------------------------------ AMI (somente leitura)
 class Ami {
     private $s;
-    function __construct() {
+    // $usuario/$senha: outro usuario do AMI (o da escuta); sem eles, o de consulta
+    function __construct($usuario = null, $senha = null) {
         $this->s = @fsockopen('127.0.0.1', (int)cfg('ami_porta', 5038), $en, $es, 2);
         if (!$this->s) throw new Exception('AMI indisponível');
         stream_set_timeout($this->s, 3);
         fgets($this->s); // banner
-        $r = $this->acao(array('Action' => 'Login', 'Username' => cfg('ami_usuario'), 'Secret' => cfg('ami_senha'), 'Events' => 'off'));
+        $r = $this->acao(array('Action' => 'Login', 'Username' => $usuario !== null ? $usuario : cfg('ami_usuario'),
+                               'Secret' => $senha !== null ? $senha : cfg('ami_senha'), 'Events' => 'off'));
         if (!isset($r[0]['Response']) || $r[0]['Response'] !== 'Success') throw new Exception('AMI: login recusado');
     }
     private function le_msg() {

@@ -80,6 +80,7 @@ my -e "GRANT ALL ON painel.* TO 'painel_rw'@'localhost';
        GRANT SELECT ON asterisk.trunks TO 'painel_rw'@'localhost';
        GRANT SELECT ON painel.* TO 'painel_web'@'localhost';
        GRANT INSERT ON painel.login_falha TO 'painel_web'@'localhost';
+       GRANT INSERT ON painel.escuta TO 'painel_web'@'localhost';
        GRANT INSERT, UPDATE ON painel.usuarios TO 'painel_web'@'localhost';
        FLUSH PRIVILEGES;"
 
@@ -108,7 +109,7 @@ fi
 install -m 644 coletor/coletor.py sql/schema.sql "$OPT/"
 install -m 600 cli/usuario.php "$OPT/"
 install -m 644 web/lib/lib.php "$OPT/web/"
-install -m 644 web/public/*.php web/public/app.js web/public/app.css "$WWW/"
+install -m 644 web/public/*.php web/public/*.js web/public/*.css "$WWW/"
 chmod 755 "$OPT" "$OPT/web" "$WWW"
 chmod 700 "$OPT/estado"
 

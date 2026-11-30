@@ -75,6 +75,35 @@ A cada 3 s o navegador pede `api.php?f=live`. O servidor monta a resposta com `Q
 que várias telas abertas fazem uma única consulta ao AMI. Totais do dia vêm do banco, não dos contadores do
 Asterisk, que zeram a cada *Apply Config*.
 
+## Análise
+
+`analise.js` monta a aba a partir de quatro funções da API, todas sobre o banco `painel` (o AMI não é usado):
+
+| Função | Parâmetros | Devolve |
+|---|---|---|
+| `analise_opcoes` | — | filas e troncos que o usuário pode filtrar, primeiro dia com dados |
+| `analise_comp` | `de_a`, `ate_a`, `de_b`, `ate_b`, `fila`, `tronco`, `corte` | o resumo de cada período |
+| `analise_fila` | `de`, `ate`, `fila` | resumo, mapa de calor, faixas de espera, atendentes, série |
+| `analise_tronco` | `de`, `ate`, `tronco` | uma linha por tronco (com o pico de simultâneas) e as séries |
+
+`corte` (`HH:MM`) encerra o último dia de cada período nessa hora. Filtrar por fila recorta as entrantes
+pela fila e as saídas pelos ramais membros dela. O pico de simultâneas é calculado varrendo início e fim
+de cada chamada: entrantes do início ao fim, saídas do início da discagem ao fim.
+
+## Escuta
+
+`escutar` (POST com CSRF) recebe o ramal do atendente e o do supervisor e, com o usuário `painel-escuta` do AMI:
+
+1. confere a permissão `escuta` e se o atendente está nas filas que o usuário vê;
+2. acha o canal do aparelho do atendente em conversa (`CoreShowChannels`; membro de fila que aparece como
+   `Local/<ramal>@from-queue-…;2` é seguido até o aparelho);
+3. lê o aparelho do supervisor pela dica do ramal (`ExtensionState` em `ext-local`) e recusa se estiver em uso
+   ou desconectado;
+4. grava o pedido na tabela `escuta` e só então faz o `Originate` do aparelho do supervisor para
+   `ChanSpy(<canal>,qE)`: sem bip (`q`), termina com a ligação (`E`) e sem `w`/`B`, ou seja, sem falar.
+
+Recusas também são gravadas. Sem o registro, não há escuta.
+
 ## Tabelas
 
 | Tabela | Conteúdo |
@@ -85,6 +114,7 @@ Asterisk, que zeram a cada *Apply Config*.
 | `entrada` | uma linha por chamada recebida: desfecho, fila, atendente, espera, conversa, retornos |
 | `usuarios` | acessos ao painel (hash bcrypt, perfil, filas e abas permitidas) |
 | `login_falha` | tentativas de login erradas por IP (limpas após 1 dia) |
+| `escuta` | auditoria dos pedidos de escuta de ligações |
 | `coletor_status` | nomes de ramais e filas, membros, troncos e o resumo da última coleta |
 
 ## Testar fora da produção
