@@ -8,7 +8,7 @@
   cliente e DID, ramal, espera, quanto falou, para quem repassou, duração total da ligação e tronco), com CSV.
 - O modo **Discagem fora do padrão** foi retirado da aba Análise (e a função `analise_discagem` do `api.php`). As
   saídas sem rota continuam aparecendo na aba Saídas.
-- **Ao vivo**: a faixa de status não mostra mais o estado dos troncos (ficam as linhas testadas e o horário da coleta).
+- **Ao vivo**: a faixa de status não mostra mais o estado dos troncos nem as linhas testadas (fica só o horário da coleta).
 
 ## 1.6.0 — 2026-11-30
 

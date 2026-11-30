@@ -445,9 +445,7 @@
   var RESTRITO = document.body.getAttribute('data-restrito') === '1';
   function faixaStatus(d) {
     if (d.restrito) return '';
-    return '<div class="cartao"><div class="faixa"><span class="rot">Linhas testadas</span>' + (d.linhas.length ? d.linhas.map(function (l) {
-      return '<span data-dica="' + esc('Último teste ' + l.quando + ': ' + l.status) + '">' + estado(l.nivel, l.numero) + '</span>';
-    }).join('') : '<span class="mudo">sem teste recente</span>') +
+    return '<div class="cartao"><div class="faixa">' +
       '<span class="fim">Histórico atualizado às ' + (d.coleta ? hora(d.coleta) : '—') + '</span></div></div>';
   }
 
