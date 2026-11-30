@@ -77,6 +77,8 @@ my -e "GRANT ALL ON painel.* TO 'painel_rw'@'localhost';
        GRANT SELECT ON asterisk.users TO 'painel_rw'@'localhost';
        GRANT SELECT ON asterisk.queues_config TO 'painel_rw'@'localhost';
        GRANT SELECT ON asterisk.queues_details TO 'painel_rw'@'localhost';
+       GRANT SELECT ON asterisk.ivr_details TO 'painel_rw'@'localhost';
+       GRANT SELECT ON asterisk.ivr_entries TO 'painel_rw'@'localhost';
        GRANT SELECT ON asterisk.trunks TO 'painel_rw'@'localhost';
        GRANT SELECT ON painel.* TO 'painel_web'@'localhost';
        GRANT INSERT ON painel.login_falha TO 'painel_web'@'localhost';

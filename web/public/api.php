@@ -17,6 +17,7 @@ try {
     elseif ($f === 'analise_opcoes') { exige(pode('analise')); json_saida(analise_opcoes()); }
     elseif ($f === 'analise_comp') { exige(pode('analise')); json_saida(analise_comp()); }
     elseif ($f === 'analise_fila') { exige(pode('analise')); json_saida(analise_fila()); }
+    elseif ($f === 'analise_discagem') { exige(pode('analise')); json_saida(analise_discagem()); }
     elseif ($f === 'analise_ligacoes') { exige(pode('analise')); json_saida(analise_ligacoes()); }
     elseif ($f === 'analise_registro') { exige(pode('analise')); json_saida(analise_registro()); }
     elseif ($f === 'analise_tronco') { exige(pode('analise') && escopo() === null); json_saida(analise_tronco()); }
@@ -329,9 +330,41 @@ function monta_ao_vivo() {
     // hoje e "para retornar" saem do banco e dependem do escopo: quem tem escopo recalcula em filtra_vivo()
     $res['hoje'] = hoje(null);
     $res['retornar'] = para_retornar(null);
+    $res['ura'] = ura_hoje();
     $c = q("SELECT v, atualizado FROM coletor_status WHERE k = 'ultima_coleta'")->fetch();
     $res['coleta'] = $c ? $c['atualizado'] : null;
     return $res;
+}
+
+// URA hoje (tabela ura, gravada pelo coletor a partir do log): o que cada um fez no menu
+function ura_hoje() {
+    $hoje = date('Y-m-d 00:00:00');
+    try {
+        $res = array('total' => 0, 'resultados' => array(), 'opcoes' => array(), 'horas' => array(), 'ultimas' => array(), 'menu' => array(), 'tempo_medio' => null);
+        $soma = 0; $nseg = 0;
+        foreach (q("SELECT resultado, opcao, COUNT(*) n, SUM(segundos) s FROM ura WHERE inicio >= ? GROUP BY resultado, opcao", array($hoje)) as $r) {
+            $n = (int)$r['n'];
+            $res['total'] += $n;
+            $res['resultados'][$r['resultado']] = (isset($res['resultados'][$r['resultado']]) ? $res['resultados'][$r['resultado']] : 0) + $n;
+            if ($r['resultado'] === 'OPCAO') { $res['opcoes'][$r['opcao']] = $n; $soma += (int)$r['s']; $nseg += $n; }
+        }
+        if ($nseg) $res['tempo_medio'] = (int)round($soma / $nseg);
+        foreach (q("SELECT HOUR(inicio) h, resultado, COUNT(*) n FROM ura WHERE inicio >= ? GROUP BY h, resultado", array($hoje)) as $r)
+            $res['horas'][(int)$r['h']][$r['resultado']] = (int)$r['n'];
+        $res['ultimas'] = q("SELECT inicio, origem, teclas, opcao, resultado, destino, segundos FROM ura WHERE inicio >= ? ORDER BY inicio DESC LIMIT 15", array($hoje))->fetchAll();
+        // nome de cada opcao: o destino do menu (fila -> nome da fila)
+        $filas = mapa_status('filas');
+        foreach (mapa_status('ura_menu') as $ivr) {
+            foreach ($ivr['opcoes'] as $op => $dest) {
+                $p = explode(',', $dest);
+                $nome = $p[0] === 'ext-queues' && isset($p[1]) ? (isset($filas[$p[1]]) ? $filas[$p[1]] : 'Fila ' . $p[1]) : $dest;
+                $res['menu'][(string)$op] = $nome;
+            }
+        }
+        return $res;
+    } catch (Exception $ex) {
+        return null; // tabela ainda nao criada pelo coletor
+    }
 }
 
 // totais de hoje (banco, atualizado pelo coletor a cada minuto); $e = escopo ou null para tudo
@@ -363,7 +396,7 @@ function filtra_vivo_filas($d) {
     if ($e === null) return $d;
     $d['restrito'] = true;
     $d['escopo'] = $e['nomes'];
-    $d['troncos'] = array(); $d['linhas'] = array(); $d['canais_desconhecidos'] = array();
+    $d['troncos'] = array(); $d['linhas'] = array(); $d['canais_desconhecidos'] = array(); $d['ura'] = null;
     $filas = array();
     foreach ($d['filas'] as $f) if (in_array((string)$f['fila'], $e['filas'], true)) $filas[] = $f;
     $d['filas'] = $filas;
@@ -490,7 +523,7 @@ function saidas($de, $ate) {
         if (!isset($tr[$t])) $tr[$t] = array('tronco' => $t, 'tentativas' => 0, 'atendidas' => 0, 'falhas' => array());
         $tr[$t]['tentativas'] += $r['n'];
         if ($r['status'] === 'ANSWER') { $tr[$t]['atendidas'] += $r['n']; continue; }
-        if ($r['status'] === '?') { $rot = 'Ramal desligou antes'; }
+        if ($r['status'] === '?' || $r['status'] === 'CANCEL') { $rot = 'Ramal desligou antes'; }
         elseif ($r['status'] === 'NOANSWER') { $rot = 'Não atendeu'; }
         else { $rot = isset($CAUSAS[(int)$r['causa']]) ? $CAUSAS[(int)$r['causa']] : $r['status'] . ' / causa ' . $r['causa']; }
         $tr[$t]['falhas'][] = array('motivo' => $rot, 'n' => (int)$r['n'], 'status' => $r['status'], 'causa' => $r['causa']);
@@ -641,6 +674,108 @@ function analise_fila() {
     $r['serie_tipo'] = $tipo;
     $r['serie'] = q("SELECT $expr k, SUM(desfecho = 'ATENDIDA') atendidas, SUM(desfecho <> 'ATENDIDA') perdidas $we GROUP BY k ORDER BY k", $pe)->fetchAll();
     return $r;
+}
+
+// Discagem fora do padrao: o numero discado nao bate com nenhuma rota de saida (o PBX toca a mensagem
+// de padrao de discagem e nao grava CDR; o coletor pega pelo log). Padrao: celular local 9+8 digitos,
+// fixo local 8 digitos (2 a 6), outro DDD 0+DDD+9+8 (celular) ou 0+DDD+8 (fixo), 0800 e 1XX.
+// Devolve o tipo do erro e, quando da para saber, como o numero deveria ter sido discado.
+function erro_discagem($num) {
+    $d = preg_replace('/\D/', '', (string)$num);
+    $ddd_ok = function ($x) { return strlen($x) === 2 && $x[0] !== '0' && $x[1] !== '0'; };
+    // DDD + numero ja completo (celular 9 + 8 digitos, ou fixo de 2 a 5 + 7): como discar, senao ''
+    $exato = function ($r) use ($ddd_ok) {
+        $ddd = substr($r, 0, 2); $n = (string)substr($r, 2);
+        if (!$ddd_ok($ddd)) return '';
+        if (strlen($n) === 9 && $n[0] === '9') return '0' . $ddd . $n;
+        if (strlen($n) === 8 && strpos('2345', $n[0]) !== false) return '0' . $ddd . $n;
+        return '';
+    };
+    $operadoras = array('12', '14', '15', '21', '23', '25', '31', '41', '43', '65', '85');
+    $l = strlen($d);
+    if ($l < 8) return array('Faltam dígitos', '');
+    if (substr($d, 0, 2) === '55' && ($l === 12 || $l === 13) && $exato(substr($d, 2)) !== '') return array('Discou o 55 (código do país)', $exato(substr($d, 2)));
+    if (substr($d, 0, 2) === '00') return array('Zero a mais no começo', $exato(substr($d, 2)));
+    if ($d[0] === '0') {
+        $r = substr($d, 1);
+        if (($l === 13 || $l === 14) && in_array(substr($r, 0, 2), $operadoras, true) && $exato(substr($r, 2)) !== '') return array('Discou o código da operadora', $exato(substr($r, 2)));
+        $ddd = substr($r, 0, 2); $n = (string)substr($r, 2);
+        if (!$ddd_ok($ddd)) return array('DDD inválido', '');
+        // 8 digitos comecando de 6 a 9 e celular: o mais provavel e ter faltado o 9 da frente
+        if (strlen($n) === 8 && strpos('6789', $n[0]) !== false) return array('Celular sem o 9', '0' . $ddd . '9' . $n);
+        if (strlen($n) < 8) return array('Faltam dígitos', '');
+        if (strlen($n) > 9) return array('Dígitos a mais', '');
+        return array('Fora do padrão', '');
+    }
+    if ($l === 11 && $exato($d) !== '') return array('Faltou o 0 antes do DDD', $exato($d));
+    if ($l === 10 && $ddd_ok(substr($d, 0, 2))) {
+        if ($exato($d) !== '') return array('Faltou o 0 antes do DDD', $exato($d));
+        if (strpos('6789', $d[2]) !== false) return array('Faltou o 0 antes do DDD e o 9 do celular', '0' . substr($d, 0, 2) . '9' . substr($d, 2));
+        return array('Faltou o 0 antes do DDD e um dígito', '');
+    }
+    if ($l === 8 && strpos('6789', $d[0]) !== false) return array('Celular local sem o 9', '9' . $d);
+    if ($l > 11) return array('Dígitos a mais', '');
+    return array('Fora do padrão', '');
+}
+
+function analise_discagem() {
+    $P = analise_periodo('');
+    list($es, $ep) = escopo_sql('ramal', 'ramal');
+    $w = "inicio >= ? AND inicio < ?$es"; $p = array_merge(array($P['ini'], $P['fim']), $ep);
+    $ramal_f = preg_replace('/\D/', '', arg('ramal'));
+    $tipo_f = arg('tipo');
+    $tot = array();
+    foreach (q("SELECT ramal, MAX(nome) nome, COUNT(*) n FROM saida WHERE $w GROUP BY ramal", $p) as $r) $tot[$r['ramal']] = $r;
+    $erros = q("SELECT callid, inicio, ramal, nome, numero FROM saida WHERE $w AND grupo = 'rota' ORDER BY inicio", $p)->fetchAll();
+    // discagens que sairam (certas) ate 15 min depois, para saber se a pessoa corrigiu
+    $depois = array();
+    if ($erros) {
+        foreach (q("SELECT ramal, inicio, numero, resultado FROM saida WHERE inicio >= ? AND inicio < ? + INTERVAL 15 MINUTE$es AND grupo <> 'rota' ORDER BY inicio",
+                   array_merge(array($P['ini'], $P['fim']), $ep)) as $r) {
+            $depois[$r['ramal']][] = array($r['inicio'], substr(preg_replace('/\D/', '', $r['numero']), -8), $r['numero'], $r['resultado']);
+        }
+    }
+    $c = array('total' => 0, 'discagens' => 0, 'corrigidas' => 0, 'sem_correcao' => 0);
+    foreach ($tot as $r) $c['discagens'] += (int)$r['n'];
+    $por_ramal = array(); $por_tipo = array(); $lista = array();
+    foreach ($erros as $r) {
+        list($tipo, $sug) = erro_discagem($r['numero']);
+        $f8 = substr(preg_replace('/\D/', '', $r['numero']), -8);
+        $lim = date('Y-m-d H:i:s', strtotime($r['inicio']) + 900);
+        $refez = null;
+        if (isset($depois[$r['ramal']])) foreach ($depois[$r['ramal']] as $x) {
+            if ($x[0] > $r['inicio'] && $x[0] <= $lim && $x[1] === $f8) { $refez = $x; break; }
+        }
+        $ra = $r['ramal'];
+        if (!isset($por_ramal[$ra])) $por_ramal[$ra] = array('ramal' => $ra, 'nome' => $r['nome'], 'erradas' => 0, 'corrigidas' => 0,
+            'discagens' => isset($tot[$ra]) ? (int)$tot[$ra]['n'] : 0, 'tipos' => array(), 'ultima' => '');
+        $pr = &$por_ramal[$ra];
+        $pr['erradas']++; if ($refez) $pr['corrigidas']++;
+        $pr['tipos'][$tipo] = (isset($pr['tipos'][$tipo]) ? $pr['tipos'][$tipo] : 0) + 1;
+        $pr['ultima'] = $r['inicio'];
+        unset($pr);
+        if (!isset($por_tipo[$tipo])) $por_tipo[$tipo] = array('tipo' => $tipo, 'n' => 0, 'ramais' => array(), 'exemplo' => '', 'sugestao' => '');
+        $por_tipo[$tipo]['n']++; $por_tipo[$tipo]['ramais'][$ra] = true;
+        if ($sug !== '') { $por_tipo[$tipo]['exemplo'] = $r['numero']; $por_tipo[$tipo]['sugestao'] = $sug; }
+        elseif ($por_tipo[$tipo]['exemplo'] === '') $por_tipo[$tipo]['exemplo'] = $r['numero'];
+        if ($ramal_f !== '' && $ra !== $ramal_f) continue;
+        if ($tipo_f !== '' && $tipo !== $tipo_f) continue;
+        $lista[] = array('inicio' => $r['inicio'], 'ramal' => $ra, 'nome' => $r['nome'], 'numero' => $r['numero'], 'tipo' => $tipo, 'sugestao' => $sug,
+                         'refez_em' => $refez ? $refez[0] : '', 'refez_numero' => $refez ? $refez[2] : '', 'refez_ok' => $refez ? $refez[3] === 'COMPLETADA' : false);
+    }
+    foreach ($por_ramal as $k => $r) {
+        arsort($r['tipos']); $por_ramal[$k]['principal'] = key($r['tipos']); unset($por_ramal[$k]['tipos']);
+        $c['total'] += $r['erradas']; $c['corrigidas'] += $r['corrigidas'];
+    }
+    $c['sem_correcao'] = $c['total'] - $c['corrigidas'];
+    $c['ramais'] = count($por_ramal);
+    usort($por_ramal, function ($a, $b) { return $b['erradas'] - $a['erradas']; });
+    foreach ($por_tipo as $k => $t) $por_tipo[$k]['ramais'] = count($t['ramais']);
+    usort($por_tipo, function ($a, $b) { return $b['n'] - $a['n']; });
+    $total = count($lista);
+    $lista = array_reverse(array_slice($lista, -1500));
+    return array('de' => $P['de'], 'ate' => $P['ate'], 'dias' => $P['dias'], 'ramal' => $ramal_f, 'tipo' => $tipo_f,
+                 'numeros' => $c, 'ramais' => array_values($por_ramal), 'tipos' => array_values($por_tipo), 'lista' => $lista, 'total' => $total);
 }
 
 // detalhamento das ligacoes recebidas, uma a uma: por onde passou (URA, filas, estouros), quem atendeu,

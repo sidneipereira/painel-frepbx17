@@ -1,7 +1,7 @@
 <?php
 require '/opt/painel-telefonia/web/lib.php';
 exige_login_pagina();
-$v = '14';
+$v = '16';
 $esc = escopo();
 $nome = $_SESSION['nome'];
 $partes = preg_split('/\s+/', trim($nome));

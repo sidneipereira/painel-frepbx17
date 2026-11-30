@@ -1,5 +1,37 @@
 # Histórico de versões
 
+## 1.6.0 — 2026-11-30
+
+**URA no Ao vivo**: um quadro novo, abaixo das filas, para acompanhar o menu de atendimento:
+
+- Quem está na URA agora (número e há quanto tempo), quantos entraram hoje, quantos escolheram uma opção e
+  quanto tempo levam para escolher, quantos não digitaram nada ou digitaram uma opção inválida, quantos
+  desligaram na URA (e quantos em até 3 s) e quantos ouviram a mensagem de fora do horário.
+- Opções escolhidas (com o nome do destino de cada uma), gráfico por hora (escolheu, sem opção, desligou) e as
+  últimas passagens com o número, as teclas digitadas, o resultado e o tempo no menu.
+- Só para quem vê todas as filas (o usuário restrito não vê a URA).
+
+Coletor: nova tabela `ura` com cada passagem pelo menu, lida do log `full` (entrada no `ivr-N`, teclas, saída
+para o destino ou desligamento) e o número de quem ligou (linha do `ext-did`); as ligações de teste de linha
+(`origens_ignorar`) ficam de fora. Na primeira execução lê também os logs rotacionados. `entrada.canal` liga a
+passagem à entrante. O menu de cada URA vai para `coletor_status` (`ura_menu`).
+
+## 1.5.0 — 2026-11-30
+
+**Discagem fora do padrão**, mais um modo da aba Análise, para ver quem tem dificuldade com o formato dos números:
+
+- Cada número discado num formato que nenhuma rota aceita (o PBX toca a mensagem de padrão de discagem e a
+  ligação não sai nem fica no CDR), com ramal, o tipo do erro e o provável número certo.
+- Tipos de erro: faltou o 0 antes do DDD, celular sem o 9 (com ou sem DDD), discou o 55 ou o código da
+  operadora, zero a mais, dígitos a mais ou a menos, DDD inválido.
+- Se a pessoa refez a ligação certa em até 15 minutos (e se completou) ou se não ligou de novo.
+- Ranking dos ramais (quantas erradas e quanto isso é das discagens de cada um), tipos de erro com exemplo,
+  filtros de ramal e erro, CSV.
+
+Saídas: a tentativa que terminava sem código (o ramal desligou enquanto ela chamava) aparecia como "?". Agora
+fica "Não atendeu" quando chamou por 15 s ou mais e "Ramal desligou antes" quando foi menos; o coletor corrige
+os registros antigos.
+
 ## 1.4.0 — 2026-11-30
 
 **Detalhamento das ligações**, mais um modo da aba Análise: cada ligação recebida, uma a uma.

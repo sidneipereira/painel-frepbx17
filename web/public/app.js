@@ -303,7 +303,7 @@
       { t: 'Número', v: function (r) { return esc(r.numero || r.enviado); } },
       { t: 'Tronco', v: function (r) { return esc(r.tronco); } },
       { t: 'Resultado da tentativa', v: function (r) {
-        var m = r.status === 'ANSWER' ? estado('ok', 'Atendida') : r.status === '?' ? 'Ramal desligou antes' : r.status === 'NOANSWER' ? 'Não atendeu' :
+        var m = r.status === 'ANSWER' ? estado('ok', 'Atendida') : r.status === '?' || r.status === 'CANCEL' ? 'Ramal desligou antes' : r.status === 'NOANSWER' ? 'Não atendeu' :
           esc(r.status) + (r.causa != null ? ' · causa ' + esc(r.causa) : '');
         return m + (r.sip ? ' <span class="mudo">' + esc(r.sip) + '</span>' : '');
       } },
@@ -453,6 +453,60 @@
       '<span class="fim">Histórico atualizado às ' + (d.coleta ? hora(d.coleta) : '—') + '</span></div></div>';
   }
 
+  // ---------- URA: quem esta no menu agora e o que cada um fez hoje
+  var URA_RES = { OPCAO: ['ok', 'Escolheu'], TEMPO: ['alerta', 'Não digitou'], INVALIDA: ['alerta', 'Opção inválida'], DESLIGOU: ['critico', 'Desligou na URA'],
+                  CAIU: ['critico', 'Caiu em até 3s'], OUTRO: ['neutro', 'Outro'] };
+  function painelUra(d) {
+    var u = d.ura, R = u.resultados, tot = u.total;
+    var agora = d.em_curso.entrantes.filter(function (c) { return c.fase === 'ura'; });
+    var desl = (R.DESLIGOU || 0) + (R.CAIU || 0), semop = (R.TEMPO || 0) + (R.INVALIDA || 0);
+    var fora = d.hoje.entrada.FORA_HORARIO || 0;
+    var h = '<div class="tiles">' +
+      tileEstatico('Na URA agora', agora.length, agora.length ? agora.slice(0, 3).map(function (c) { return esc(c.numero) + ' ' + dur(c.duracao); }).join(' · ') : 'ninguém no menu', agora.length ? 'atencao' : '') +
+      tileEstatico('Entraram na URA hoje', n(tot), u.tempo_medio != null ? 'levam ' + dur(u.tempo_medio) + ' para escolher' : '&nbsp;') +
+      tileEstatico('Escolheram uma opção', n(R.OPCAO || 0), pct(R.OPCAO || 0, tot) + ' das que entraram') +
+      tileEstatico('Sem opção válida', n(semop), (R.TEMPO || 0) + ' não digitaram · ' + (R.INVALIDA || 0) + ' inválida', semop ? 'atencao' : '') +
+      tileEstatico('Desligaram na URA', n(desl), pct(desl, tot) + ' · ' + (R.CAIU || 0) + ' em até 3s', desl ? 'ruim' : '') +
+      tileEstatico('Fora do horário', n(fora), 'ouviram a mensagem (não entram na URA)') + '</div>';
+    // opcoes do menu (com as que ninguem escolheu)
+    var ops = Object.keys(u.menu).sort().map(function (k) { return { rot: k + ' · ' + u.menu[k], n: u.opcoes[k] || 0 }; });
+    Object.keys(u.opcoes).forEach(function (k) { if (!u.menu[k]) ops.push({ rot: k + ' · (fora do menu)', n: u.opcoes[k] }); });
+    if (R.TEMPO) ops.push({ rot: 'Não digitou nada', n: R.TEMPO });
+    if (R.INVALIDA) ops.push({ rot: 'Opção inválida', n: R.INVALIDA });
+    if (desl) ops.push({ rot: 'Desligou na URA', n: desl });
+    // por hora: escolheu, sem opcao, desligou
+    var hs = Object.keys(u.horas).map(Number).sort(function (a, b) { return a - b; }), max = 1;
+    var lin = hs.map(function (x) {
+      var o = u.horas[x], a = o.OPCAO || 0, b = (o.TEMPO || 0) + (o.INVALIDA || 0) + (o.OUTRO || 0), c = (o.DESLIGOU || 0) + (o.CAIU || 0);
+      max = Math.max(max, a + b + c);
+      return { h: x, a: a, b: b, c: c };
+    });
+    var horas = lin.length ? '<div class="ura-horas">' + lin.map(function (x) {
+      var t = x.a + x.b + x.c, alt = function (v) { return (100 * v / max) + '%'; };
+      return '<div class="ura-h" data-dica="' + esc('<b>' + x.h + 'h</b><br>' + t + ' na URA<br>' + x.a + ' escolheram · ' + x.b + ' sem opção · ' + x.c + ' desligaram') + '">' +
+        '<div class="ura-col"><i class="c" style="height:' + alt(x.c) + '"></i><i class="b" style="height:' + alt(x.b) + '"></i><i class="a" style="height:' + alt(x.a) + '"></i></div>' +
+        '<span class="v">' + t + '</span><span class="rot">' + ('0' + x.h).slice(-2) + 'h</span></div>';
+    }).join('') + '</div><div class="ura-leg"><span><i class="a"></i>escolheu</span><span><i class="b"></i>sem opção</span><span><i class="c"></i>desligou</span></div>'
+      : '<p class="vazio">Ninguém passou pela URA hoje.</p>';
+    var ult = tabela([
+      { t: 'Hora', v: function (x) { return esc(x.inicio.substr(11, 8)); } },
+      { t: 'Número', v: function (x) { return esc(x.origem || '—'); } },
+      { t: 'Teclas', v: function (x) { return x.teclas ? '<code>' + esc(x.teclas.replace(/t/g, '⏱').replace(/i/g, '✕').replace(/,/g, ' ')) + '</code>' : '<span class="mudo">nenhuma</span>'; } },
+      { t: 'Resultado', v: function (x) {
+          var r = URA_RES[x.resultado] || URA_RES.OUTRO, dest = x.destino.indexOf('fila:') === 0 ? x.destino.substr(5) : '';
+          var txt = x.resultado === 'OPCAO' ? x.opcao + ' · ' + (u.menu[x.opcao] || dest) : r[1] + (dest && x.resultado !== 'OPCAO' ? ' → ' + (d.filas.filter(function (f) { return String(f.fila) === dest; }).map(function (f) { return f.nome; })[0] || dest) : '');
+          return estado(r[0], txt);
+        } },
+      { t: 'Tempo', n: 1, v: function (x) { return dur(x.segundos); } }
+    ], u.ultimas, 'Ninguém passou pela URA hoje.');
+    return '<div class="secao">' + cartao('URA', h +
+      '<div class="grade ura-g secao">' +
+        '<div><h3 class="ura-tit">Opções escolhidas hoje</h3>' + barrasH(ops, tot) + '</div>' +
+        '<div><h3 class="ura-tit">Por hora</h3>' + horas + '</div>' +
+        '<div><h3 class="ura-tit">Últimas passagens</h3><div class="rolagem" style="max-height:330px">' + ult + '</div></div>' +
+      '</div>', { sub: 'menu de atendimento · ⏱ = tempo esgotado, ✕ = tecla inválida' }) + '</div>';
+  }
+
   function desenhaVivo(d) {
     var h = d.erro ? '<div class="aviso">Sem conexão com o Asterisk: ' + esc(d.erro) + '</div>' : '';
     var r = resumoVivo(d), he = d.hoje.entrada, hs = d.hoje.saida, rec = 0;
@@ -499,6 +553,7 @@
       '<div class="grade">' + cartao('Filas', '<div class="rolagem" style="max-height:none">' + tf + '</div>', { semPad: true, sub: 'clique para ver a fila' }) + '</div>' +
       '<div class="grade">' + cartao('Para retornar', '<div class="rolagem" style="max-height:640px">' + ret + '</div>', { semPad: true, sub: 'perdidas de ontem e hoje' }) + '</div>' +
       '</div>';
+    if (d.ura && !RESTRITO) h += painelUra(d);
     $('#aba-vivo').innerHTML = h;
   }
 

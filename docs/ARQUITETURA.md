@@ -37,6 +37,12 @@ o resto do arquivo que girou é lido antes do novo.
 
 A tabela de causas (`CAUSAS` no coletor e na API) traduz o `HANGUPCAUSE` Q.850.
 
+### URA — `/var/log/asterisk/full`
+
+No mesmo log das saídas: `Goto (ivr-N,s,1)` abre a passagem, `Executing [<tecla>@ivr-N:1]` registra cada tecla
+(`i` = inválida, `t` = tempo esgotado), o primeiro `Goto` para fora da URA é o destino (`ext-queues,<fila>` vira
+`fila:<fila>`) e `h@ivr-N` é o desligamento. O número vem da linha `ext-did` logo antes. Vai para a tabela `ura`.
+
 ### Filas — `/var/log/asterisk/queue_log`
 
 Os eventos `DID`, `ENTERQUEUE`, `CONNECT`, `ABANDON`, `EXITWITHTIMEOUT`, `EXITEMPTY`, `EXITWITHKEY`,
@@ -89,7 +95,7 @@ Asterisk, que zeram a cada *Apply Config*.
 
 ## Análise
 
-`analise.js` monta a aba a partir de seis funções da API, todas sobre o banco `painel` (o AMI não é usado):
+`analise.js` monta a aba a partir de sete funções da API, todas sobre o banco `painel` (o AMI não é usado):
 
 | Função | Parâmetros | Devolve |
 |---|---|---|
@@ -98,6 +104,7 @@ Asterisk, que zeram a cada *Apply Config*.
 | `analise_fila` | `de`, `ate`, `fila` | resumo, mapa de calor, faixas de espera, atendentes, série |
 | `analise_registro` | `de`, `ate`, `fila`, `atendente`, `evento` | números, atendentes e eventos do período, até 1500 passagens (as mais recentes) |
 | `analise_ligacoes` | `de`, `ate`, `fila`, `desfecho` (`ATENDIDA`, `TRANSF`, `NAO`), `ramal`, `numero` | números do período, ramais vistos e até 1500 ligações com filas percorridas e trilha |
+| `analise_discagem` | `de`, `ate`, `ramal`, `tipo` | discagens sem rota (`saida.grupo = 'rota'`) com o tipo do erro, o provável número certo e a nova discagem do mesmo ramal para o mesmo número (8 últimos dígitos) em até 15 min; ranking por ramal e por tipo |
 | `analise_tronco` | `de`, `ate`, `tronco` | uma linha por tronco (com o pico de simultâneas) e as séries |
 
 `corte` (`HH:MM`) encerra o último dia de cada período nessa hora. Filtrar por fila recorta as entrantes
@@ -129,6 +136,7 @@ Recusas também são gravadas. Sem o registro, não há escuta.
 | `usuarios` | acessos ao painel (hash bcrypt, perfil, filas e abas permitidas) |
 | `login_falha` | tentativas de login erradas por IP (limpas após 1 dia) |
 | `escuta` | auditoria dos pedidos de escuta de ligações |
+| `ura` | cada passagem pela URA: teclas, resultado (opção, sem opção, desligou), destino, tempo e número |
 | `coletor_status` | nomes de ramais e filas, membros, troncos e o resumo da última coleta |
 
 ## Testar fora da produção

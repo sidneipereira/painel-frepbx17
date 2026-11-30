@@ -55,6 +55,7 @@ CREATE TABLE IF NOT EXISTS entrada (
   uniqueid            VARCHAR(150) NOT NULL PRIMARY KEY,
   inicio              DATETIME    NOT NULL,
   tronco              VARCHAR(32) NOT NULL DEFAULT '',
+  canal               VARCHAR(80) NOT NULL DEFAULT '',
   linha               VARCHAR(50) NOT NULL DEFAULT '',
   origem              VARCHAR(40) NOT NULL DEFAULT '',
   num8                VARCHAR(8)  NOT NULL DEFAULT '',
@@ -117,4 +118,22 @@ CREATE TABLE IF NOT EXISTS escuta (
   canal             VARCHAR(80)  NOT NULL DEFAULT '',
   resultado         VARCHAR(120) NOT NULL,
   KEY ix_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+-- cada passagem pela URA (lida do log pelo coletor): teclas digitadas e como saiu do menu
+CREATE TABLE IF NOT EXISTS ura (
+  k          VARCHAR(40) NOT NULL PRIMARY KEY,
+  inicio     DATETIME    NOT NULL,
+  fim        DATETIME    NOT NULL,
+  ivr        VARCHAR(8)  NOT NULL DEFAULT '',
+  canal      VARCHAR(80) NOT NULL DEFAULT '',
+  teclas     VARCHAR(60) NOT NULL DEFAULT '',   -- na ordem: digitos, i = invalida, t = tempo esgotado
+  opcao      VARCHAR(8)  NOT NULL DEFAULT '',
+  resultado  VARCHAR(12) NOT NULL,              -- OPCAO, TEMPO, INVALIDA, DESLIGOU, CAIU (ate 3 s), OUTRO
+  destino    VARCHAR(40) NOT NULL DEFAULT '',   -- fila:<n>, desligou, ...
+  segundos   INT         NOT NULL DEFAULT 0,
+  origem     VARCHAR(40) NOT NULL DEFAULT '',
+  uniqueid   VARCHAR(40) NOT NULL DEFAULT '',
+  KEY ix_inicio (inicio),
+  KEY ix_canal (canal)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;

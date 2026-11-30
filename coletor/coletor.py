@@ -227,6 +227,164 @@ class Saidas(object):
                     del self.ativo[r['cid']]
                 self.prontos.append(r)
 
+# ---------------------------------------------------------------- URA
+re_ura_ini = re.compile(r'Goto \(ivr-(\d+),s,1\)')
+re_ura_canal = re.compile(r'Executing \[[^@\]]+@ivr-\d+:\d+\] \w+\("((?:SIP|PJSIP|IAX2|DAHDI)/[^"]+)"')
+re_ura_tecla = re.compile(r'Executing \[([0-9]+|i|t)@ivr-(\d+):1\]')
+re_ura_goto = re.compile(r'Goto \(([^,()]+),([^,()]+),')
+re_ura_fim = re.compile(r'Executing \[h@ivr-(\d+):1\]')
+re_ura_num = re.compile(r'@ext-did:\d+\] ExecIf\("[^"]+", "[^"]*\?Set\(CALLERID\(name\)=([^)]*)\)')
+
+class Ura(object):
+    """Cada passagem pela URA, pelo log 'full': entrada (Goto ivr-N,s,1), teclas ([1@ivr-N:1], i = invalida,
+    t = tempo esgotado), saida para um destino (o primeiro Goto para fora da URA) ou desligamento (h@ivr-N)."""
+    def __init__(self, pend):
+        self.calls = pend or {}       # cid -> registro em andamento
+        self.prontos = []
+        self.num = {}                 # cid -> numero de quem ligou (linha do ext-did, logo antes da URA)
+
+    def linha(self, raw):
+        if '[C-' not in raw or ('ivr-' not in raw and 'Goto (' not in raw and 'ext-did' not in raw):
+            return
+        m = re_line.match(raw)
+        if not m:
+            return
+        ts, cid, mod, msg = m.groups()
+        if mod != 'pbx.c':
+            return
+        e = re_ura_num.search(msg)
+        if e:
+            if len(self.num) > 5000:
+                self.num = {}
+            self.num[cid] = e.group(1).strip()
+            return
+        e = re_ura_ini.search(msg)
+        if e:
+            if cid not in self.calls:
+                self.calls[cid] = {'k': '%s-%s' % (cid, ts.replace('-', '').replace(' ', '').replace(':', '')), 'ini': ts, 'fim': ts,
+                                   'ivr': e.group(1), 'canal': '', 'ops': [], 'dest': '', 'num': self.num.pop(cid, '')}
+            return
+        r = self.calls.get(cid)
+        if r is None:
+            return
+        if not r['canal']:
+            e = re_ura_canal.search(msg)
+            if e:
+                r['canal'] = e.group(1)
+        e = re_ura_tecla.search(msg)
+        if e:
+            r['ops'].append(e.group(1)); r['fim'] = ts
+            return
+        if re_ura_fim.search(msg):
+            r['fim'], r['dest'] = ts, 'desligou'
+            self.prontos.append(self.calls.pop(cid))
+            return
+        e = re_ura_goto.search(msg)
+        if e and not e.group(1).startswith(('ivr-', 'macro-', 'sub-')):
+            ctx, ext = e.group(1), e.group(2)
+            r['fim'] = ts
+            r['dest'] = ('fila:' + ext) if ctx == 'ext-queues' else ('%s:%s' % (ctx, ext))
+            self.prontos.append(self.calls.pop(cid))
+
+    def fecha(self, agora):
+        limite = (agora - datetime.timedelta(hours=2)).strftime('%Y-%m-%d %H:%M:%S')
+        for cid in list(self.calls.keys()):
+            if self.calls[cid]['fim'] < limite:
+                r = self.calls.pop(cid)
+                r['dest'] = 'sem_fim'
+                self.prontos.append(r)
+
+class Leitor(object):
+    """Entrega cada linha do log aos leitores (saidas e URA)."""
+    def __init__(self, *leitores):
+        self.leitores = leitores
+
+    def linha(self, raw):
+        for l in self.leitores:
+            l.linha(raw)
+
+def garante_ura(db):
+    cur = db.cursor()
+    cur.execute("SHOW TABLES LIKE 'ura'")
+    if cur.fetchall():
+        return
+    cur.execute("""CREATE TABLE IF NOT EXISTS ura (
+      k          VARCHAR(40) NOT NULL PRIMARY KEY,
+      inicio     DATETIME    NOT NULL,
+      fim        DATETIME    NOT NULL,
+      ivr        VARCHAR(8)  NOT NULL DEFAULT '',
+      canal      VARCHAR(80) NOT NULL DEFAULT '',
+      teclas     VARCHAR(60) NOT NULL DEFAULT '',
+      opcao      VARCHAR(8)  NOT NULL DEFAULT '',
+      resultado  VARCHAR(12) NOT NULL,
+      destino    VARCHAR(40) NOT NULL DEFAULT '',
+      segundos   INT         NOT NULL DEFAULT 0,
+      origem     VARCHAR(40) NOT NULL DEFAULT '',
+      uniqueid   VARCHAR(40) NOT NULL DEFAULT '',
+      KEY ix_inicio (inicio),
+      KEY ix_canal (canal)
+    ) ENGINE=InnoDB DEFAULT CHARSET=utf8""")
+    db.commit()
+
+def grava_ura(db, prontos):
+    cur = db.cursor()
+    out = []
+    for r in prontos:
+        if r.get('num') and r['num'] in ORIGENS_IGNORAR:
+            continue  # ligacao de teste de linha
+        ops = r['ops']
+        seg = max(0, int((ts2dt(r['fim']) - ts2dt(r['ini'])).total_seconds()))
+        dig = [o for o in ops if o.isdigit()]
+        if r['dest'] == 'desligou':
+            res = 'CAIU' if seg <= 3 and not ops else 'DESLIGOU'
+        elif r['dest'] == 'sem_fim':
+            res = 'OUTRO'
+        elif ops and ops[-1].isdigit():
+            res = 'OPCAO'
+        elif ops and ops[-1] == 't':
+            res = 'TEMPO'
+        elif ops and ops[-1] == 'i':
+            res = 'INVALIDA'
+        else:
+            res = 'OUTRO'
+        out.append((r['k'], ts2dt(r['ini']), ts2dt(r['fim']), r['ivr'], r['canal'][:80], ','.join(ops)[:60],
+                    dig[-1][:8] if dig and res == 'OPCAO' else '', res, r['dest'][:40], seg, (r.get('num') or '')[:40]))
+    for i in range(0, len(out), 500):
+        cur.executemany("REPLACE INTO ura (k,inicio,fim,ivr,canal,teclas,opcao,resultado,destino,segundos,origem) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+                        out[i:i + 500])
+    db.commit()
+    return len(out)
+
+def liga_ura_entrada(db):
+    """Numero do cliente: vem da entrante do mesmo canal (o CDR so existe quando a ligacao termina)."""
+    cur = db.cursor()
+    cur.execute("""UPDATE ura u JOIN entrada e ON e.canal = u.canal AND e.inicio BETWEEN u.inicio - INTERVAL 60 SECOND AND u.inicio + INTERVAL 5 SECOND
+                   SET u.origem = IF(u.origem = '', e.origem, u.origem), u.uniqueid = e.uniqueid
+                   WHERE u.uniqueid = '' AND u.canal <> '' AND u.inicio >= NOW() - INTERVAL 10 DAY""")
+    db.commit()
+
+def le_ate(caminho, fim, consumidor):
+    """Le do inicio ate a posicao fim (historico da URA sem repetir o que a leitura normal vai ler)."""
+    with open(caminho, 'rb') as f:
+        lidos = 0
+        for l in f:
+            lidos += len(l)
+            if lidos > fim:
+                break
+            consumidor(l.rstrip(b'\n').decode('utf-8', 'replace'))
+
+def historico_ura(st, ura):
+    """Primeira vez: le os logs rotacionados e o atual ate onde a coleta ja foi."""
+    info = st.get('full')
+    for f in sorted(glob.glob(os.path.join(LOGDIR, 'full-2*'))):
+        if os.path.getsize(f) > 0:
+            le_ate(f, os.path.getsize(f), ura.linha)
+    if info:
+        atual = os.path.join(LOGDIR, 'full')
+        if os.stat(atual).st_ino == info['ino']:
+            le_ate(atual, info['pos'], ura.linha)
+    st['ura_hist'] = 1
+
 def le_incremental(caminho, pos, consumidor):
     """Le a partir de pos ate a ultima linha completa. Devolve a nova posicao."""
     with open(caminho, 'rb') as f:
@@ -270,6 +428,16 @@ def le_com_rotacao(st, chave, nome, consumidor):
 def processa_full(st, saidas):
     le_com_rotacao(st, 'full', 'full', saidas.linha)
 
+def corrige_tentativas_sem_status(db):
+    """Tentativas gravadas com '?' (versoes antigas): a situacao sai do motivo da chamada."""
+    cur = db.cursor()
+    cur.execute("SELECT t.callid, t.seq, s.motivo FROM saida_tentativa t JOIN saida s ON s.callid = t.callid WHERE t.status = '?'")
+    for callid, seq, motivo in cur.fetchall():
+        stt = 'NOANSWER' if motivo == u'Tocou e ninguém atendeu' else 'CANCEL'
+        cur.execute("UPDATE saida_tentativa SET status = %s WHERE callid = %s AND seq = %s", (stt, callid, seq))
+        cur.execute("UPDATE saida SET tentativas = REPLACE(tentativas, ':?', %s) WHERE callid = %s", (':' + stt, callid))
+    db.commit()
+
 def grava_saidas(db, prontos, nomes):
     cur = db.cursor()
     n = 0
@@ -311,12 +479,16 @@ def grava_saidas(db, prontos, nomes):
                         break
                 if escolhida is None and not last['st']:
                     chamou = int((fim - ts2dt(last['ts'])).total_seconds())
+                    # a tentativa terminou sem codigo: o ramal desligou enquanto ela chamava
                     if r['prog'] and chamou >= 15:
                         grupo, motivo = 'destino', u'Tocou e ninguém atendeu'
+                        last['st'] = 'NOANSWER'
                     elif r['prog']:
                         grupo, motivo = 'ramal', u'Ramal desligou em menos de 15s'
+                        last['st'] = 'CANCEL'
                     else:
                         grupo, motivo = 'ramal', u'Ramal desligou antes de chamar'
+                        last['st'] = 'CANCEL'
                 else:
                     if escolhida is None:
                         escolhida = next(a for a in r['att'] if a['st'] and a['st'] != 'ANSWER')
@@ -418,6 +590,7 @@ COLUNAS_ENTRADA = (
     ("conversa_atendente", "INT NULL AFTER conversa"),
     ("repassada_para", "VARCHAR(20) NOT NULL DEFAULT '' AFTER conversa_atendente"),
     ("trilha", "TEXT NULL AFTER repassada_para"),
+    ("canal", "VARCHAR(80) NOT NULL DEFAULT '' AFTER tronco, ADD KEY ix_canal (canal)"),
 )
 
 def garante_colunas(st, db):
@@ -583,15 +756,15 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
         norm = normaliza(origem) if digitos(origem) else ''
         out.append((u, cd, tronco[:32], (did or '')[:50], origem[:40], norm[-8:] if len(norm) >= 8 else '',
                     desf, detalhe[:80], fila, filas_nome.get(fila, fila)[:40], atendente[:80], espera, dur, conversa,
-                    ramal[:20], conv_at, para[:20], json.dumps(trilha, separators=(',', ':')) if trilha else None))
+                    ramal[:20], conv_at, para[:20], json.dumps(trilha, separators=(',', ':')) if trilha else None, (ch or '')[:80]))
     for i in range(0, len(out), 500):
         cur.executemany(
             "INSERT INTO entrada (uniqueid,inicio,tronco,linha,origem,num8,desfecho,detalhe,fila,fila_nome,atendente,espera,duracao,conversa,"
-            "ramal,conversa_atendente,repassada_para,trilha) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+            "ramal,conversa_atendente,repassada_para,trilha,canal) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
             " ON DUPLICATE KEY UPDATE inicio=VALUES(inicio),tronco=VALUES(tronco),linha=VALUES(linha),origem=VALUES(origem),"
             "num8=VALUES(num8),desfecho=VALUES(desfecho),detalhe=VALUES(detalhe),fila=VALUES(fila),fila_nome=VALUES(fila_nome),"
             "atendente=VALUES(atendente),espera=VALUES(espera),duracao=VALUES(duracao),conversa=VALUES(conversa),"
-            "ramal=VALUES(ramal),conversa_atendente=VALUES(conversa_atendente),repassada_para=VALUES(repassada_para),trilha=VALUES(trilha)",
+            "ramal=VALUES(ramal),conversa_atendente=VALUES(conversa_atendente),repassada_para=VALUES(repassada_para),trilha=VALUES(trilha),canal=VALUES(canal)",
             out[i:i + 500])
     db.commit()
     # na proxima execucao basta reavaliar as ultimas 2 horas
@@ -645,16 +818,36 @@ def main():
         sys.stderr.write('%s aviso: sem leitura de asterisk.queues_details (%r)\n' % (datetime.datetime.now(), ex))
 
     saidas = Saidas(st.get('pendentes'))
-    processa_full(st, saidas)
+    garante_ura(db)
+    ura = Ura(st.get('ura_pend'))
+    if not st.get('ura_hist'):
+        historico_ura(st, ura)
+    processa_full(st, Leitor(saidas, ura))
     saidas.fecha(datetime.datetime.now())
     n_s = grava_saidas(db, saidas.prontos, nomes)
     st['pendentes'] = saidas.calls
+    ura.fecha(datetime.datetime.now())
+    n_u = grava_ura(db, ura.prontos)
+    st['ura_pend'] = ura.calls
+    # menu de cada URA (opcao -> destino), para a tela mostrar o nome de cada opcao
+    try:
+        cur.execute("SELECT d.id, d.name, e.selection, e.dest FROM asterisk.ivr_details d LEFT JOIN asterisk.ivr_entries e ON e.ivr_id = d.id")
+        menu = {}
+        for iid, nome, sel, dest in cur.fetchall():
+            x = menu.setdefault(str(iid), {'nome': nome or '', 'opcoes': {}})
+            if sel is not None:
+                x['opcoes'][str(sel)] = dest or ''
+        status(db, 'ura_menu', json.dumps(menu))
+    except MySQLdb.Error as ex:
+        sys.stderr.write('%s aviso: sem leitura das URAs (%r)\n' % (datetime.datetime.now(), ex))
 
     n_q = processa_queue_log(st, db)
     troncos, troncos_ativos, desconhecidos = atualiza_troncos(st, db)
     garante_colunas(st, db)
+    corrige_tentativas_sem_status(db)
     n_e = processa_entradas(st, db, filas_nome, troncos, nomes)
     atualiza_retornos(db)
+    liga_ura_entrada(db)
     db.cursor().execute("DELETE FROM login_falha WHERE ts < NOW() - INTERVAL 1 DAY")
     db.commit()
     salva_estado(st)
@@ -664,7 +857,7 @@ def main():
         status(db, 'membros', json.dumps(membros))
     status(db, 'troncos', json.dumps({'entrada': troncos, 'status': troncos_ativos}))
     status(db, 'canais_desconhecidos', json.dumps(desconhecidos))
-    status(db, 'ultima_coleta','saidas=%d fila=%d entradas=%d em %.1fs' % (n_s, n_q, n_e, time.time() - t0))
+    status(db, 'ultima_coleta','saidas=%d fila=%d entradas=%d ura=%d em %.1fs' % (n_s, n_q, n_e, n_u, time.time() - t0))
     db.close()
 
 if __name__ == '__main__':

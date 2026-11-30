@@ -1,5 +1,5 @@
 // Aba "Análise": comparar períodos, analisar uma fila, o registro de cada passagem pela fila, o detalhamento
-// das ligações (uma a uma, com as transferências) e o volume por tronco.
+// das ligações (uma a uma, com as transferências), quem discou fora do padrão e o volume por tronco.
 // Usa as peças de app.js (window.Painel) e a mesma gaveta de detalhes: todo número leva às chamadas.
 (function () {
   'use strict';
@@ -11,7 +11,7 @@
   var DS_LONGO = ['', 'domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
   var ORDEM_DS = [2, 3, 4, 5, 6, 7, 1];                                        // segunda primeiro
   var FAIXAS = ['', 'até 15s', '16 a 30s', '31 a 60s', '1 a 2 min', '2 a 5 min', 'mais de 5 min'];
-  var MODOS = [['comp', 'Comparar períodos'], ['fila', 'Fila'], ['registro', 'Registro da fila'], ['ligacoes', 'Detalhamento das ligações'], ['tronco', 'Troncos']];
+  var MODOS = [['comp', 'Comparar períodos'], ['fila', 'Fila'], ['registro', 'Registro da fila'], ['ligacoes', 'Detalhamento das ligações'], ['discagem', 'Discagem fora do padrão'], ['tronco', 'Troncos']];
   var PRESETS = [
     ['dia', 'Hoje × ontem'], ['dia_sem', 'Hoje × mesmo dia da semana passada'], ['ontem', 'Ontem × anteontem'],
     ['ontem_sem', 'Ontem × mesmo dia da semana anterior'], ['semana', 'Esta semana × semana passada'],
@@ -27,6 +27,7 @@
     fila: { p: '7d', fila: '' },
     registro: { p: 'hoje', fila: '', atendente: '', evento: '' },
     ligacoes: { p: 'hoje', fila: '', desfecho: '', ramal: '', numero: '' },
+    discagem: { p: '7d', ramal: '', tipo: '' },
     tronco: { p: '7d', tronco: '' }
   };
 
@@ -235,6 +236,9 @@
       h += '<div class="filtros an-filtros">' + selFilas('an-fila', st.registro.fila) +
         '<label>Atendente <select id="an-reg-ag"><option value="">Todos</option></select></label>' +
         '<label>Evento <select id="an-reg-ev"><option value="">Todos</option></select></label>' + botoesPeriodo(st.registro.p) + '</div>';
+    } else if (modo === 'discagem') {
+      h += '<div class="filtros an-filtros"><label>Ramal <select id="an-dis-ramal"><option value="">Todos</option></select></label>' +
+        '<label>Erro <select id="an-dis-tipo"><option value="">Todos</option></select></label>' + botoesPeriodo(st.discagem.p) + '</div>';
     } else if (modo === 'ligacoes') {
       var L = st.ligacoes;
       h += '<div class="filtros an-filtros">' + selFilas('an-fila', L.fila) +
@@ -276,13 +280,14 @@
       prm = { f: 'analise_' + modo, de: s.faixa[0], ate: s.faixa[1] };
       if (modo === 'fila') prm.fila = s.fila;
       else if (modo === 'registro') { prm.fila = s.fila; prm.atendente = s.atendente; prm.evento = s.evento; }
+      else if (modo === 'discagem') { prm.ramal = s.ramal; prm.tipo = s.tipo; }
       else if (modo === 'ligacoes') { prm.fila = s.fila; prm.desfecho = s.desfecho; prm.ramal = s.ramal; prm.numero = s.numero; }
       else prm.tronco = s.tronco;
     }
     P.api(prm).then(function (d) {
       if (minha !== carregando) return;
       d.corte = prm.corte || '';
-      corpo.innerHTML = modo === 'comp' ? desenhaComp(d) : modo === 'fila' ? desenhaFila(d) : modo === 'registro' ? desenhaRegistro(d) : modo === 'ligacoes' ? desenhaLigacoes(d) : desenhaTronco(d);
+      corpo.innerHTML = modo === 'comp' ? desenhaComp(d) : modo === 'fila' ? desenhaFila(d) : modo === 'registro' ? desenhaRegistro(d) : modo === 'ligacoes' ? desenhaLigacoes(d) : modo === 'discagem' ? desenhaDiscagem(d) : desenhaTronco(d);
       agendaRegistro(d);
     }).catch(function (e) {
       if (minha === carregando) corpo.innerHTML = '<div class="aviso">Falha ao carregar: ' + esc(e.message) + '</div>';
@@ -642,6 +647,76 @@
     a.download = 'registro-fila-' + (d.fila || 'todas') + '-' + d.de + (d.ate !== d.de ? '-a-' + d.ate : '') + '.csv';
     document.body.appendChild(a); a.click(); a.remove();
   }
+  // ------------------------------------------------------------ discagem fora do padrao (quem erra o formato do numero)
+  var ultimoDis = null;
+  function desenhaDiscagem(d) {
+    ultimoDis = d;
+    var c = d.numeros, multi = d.de !== d.ate, S = st.discagem;
+    S.ramal = d.ramal; S.tipo = d.tipo;
+    var sr = $('#an-dis-ramal');
+    if (sr) sr.innerHTML = '<option value="">Todos (' + d.ramais.length + ')</option>' + d.ramais.map(function (x) {
+      return '<option value="' + esc(x.ramal) + '"' + (x.ramal === d.ramal ? ' selected' : '') + '>' + esc((x.nome ? x.nome + ' · ' : '') + x.ramal) + '</option>';
+    }).join('');
+    var stp = $('#an-dis-tipo');
+    if (stp) stp.innerHTML = '<option value="">Todos</option>' + d.tipos.map(function (x) {
+      return '<option value="' + esc(x.tipo) + '"' + (x.tipo === d.tipo ? ' selected' : '') + '>' + esc(x.tipo) + '</option>';
+    }).join('');
+    var h = '<div class="an-periodos"><span><b>' + (OP.restrito ? 'Ramais das minhas filas' : 'Todos os ramais') + '</b></span><span>' + esc(rotPer(d.de, d.ate)) + '</span>' +
+      (d.ramal ? '<span>lista do ramal <b>' + esc(d.ramal) + '</b></span>' : '') + (d.tipo ? '<span>lista só com <b>' + esc(d.tipo) + '</b></span>' : '') +
+      (d.ate === OP.hoje ? '<span class="mudo">atualiza sozinho a cada minuto</span>' : '') + '</div>';
+    h += '<p class="mudo" style="margin:0 0 12px">Número discado num formato que nenhuma rota aceita: o PBX toca a mensagem de padrão de discagem e a ligação não sai ' +
+      '(não fica no CDR). Formato certo: celular local <b>9 + 8 dígitos</b> · fixo local <b>8 dígitos</b> · outro DDD <b>0 + DDD + número</b> (celular com o 9).</p>';
+    h += '<div class="tiles">' +
+      P.tileEstatico('Discagens fora do padrão', n(c.total), fmtP(taxa(c.total, c.discagens)) + ' de todas as discagens', c.total ? 'atencao' : '') +
+      P.tileEstatico('Ramais', n(c.ramais), 'discaram errado no período') +
+      P.tileEstatico('Corrigidas', n(c.corrigidas), 'refez certo em até 15 min') +
+      P.tileEstatico('Sem correção', n(c.sem_correcao), 'não ligou de novo para o número', c.sem_correcao ? 'ruim' : '') +
+      P.tileEstatico('Erro mais comum', d.tipos.length ? n(d.tipos[0].n) : '—', d.tipos.length ? esc(d.tipos[0].tipo) : '') + '</div>';
+    h += '<div class="grade g2 secao">' +
+      cartao('Quem mais discou fora do padrão', '<div class="rolagem" style="max-height:420px">' + tabela([
+        { t: 'Ramal', v: function (r) { return '<button type="button" class="link" data-an-dis-ramal="' + esc(r.ramal) + '">' + esc(r.ramal) + '</button> <span class="mudo">' + esc(r.nome || '') + '</span>'; } },
+        { t: 'Erradas', n: 1, v: function (r) { return '<b>' + n(r.erradas) + '</b>'; } },
+        { t: 'Das discagens', n: 1, v: function (r) { return fmtP(taxa(r.erradas, r.discagens)) + ' <span class="mudo">de ' + n(r.discagens) + '</span>'; } },
+        { t: 'Corrigiu', n: 1, v: function (r) { return n(r.corrigidas); } },
+        { t: 'Erro mais comum', v: function (r) { return esc(r.principal); } },
+        { t: 'Última', v: function (r) { return '<span class="mudo">' + esc(br(r.ultima.substr(0, 10)) + ' ' + r.ultima.substr(11, 5)) + '</span>'; } }
+      ], d.ramais, 'Ninguém discou fora do padrão no período.') + '</div>', { semPad: true }) +
+      cartao('Tipos de erro', tabela([
+        { t: 'Erro', v: function (r) { return '<button type="button" class="link" data-an-dis-tipo="' + esc(r.tipo) + '">' + esc(r.tipo) + '</button>'; } },
+        { t: 'Vezes', n: 1, v: function (r) { return n(r.n); } },
+        { t: 'Ramais', n: 1, v: function (r) { return n(r.ramais); } },
+        { t: 'Exemplo', v: function (r) { return esc(r.exemplo) + (r.sugestao ? ' <span class="mudo">→ provável:</span> <b>' + esc(r.sugestao) + '</b>' : ''); } }
+      ], d.tipos, 'Nenhum erro no período.'), { semPad: true }) + '</div>';
+    var cols = [];
+    if (multi) cols.push({ t: 'Data', v: function (r) { return '<span class="mudo">' + esc(br(r.inicio.substr(0, 10))) + '</span>'; } });
+    cols.push(
+      { t: 'Hora', v: function (r) { return esc(r.inicio.substr(11, 8)); } },
+      { t: 'Ramal', v: function (r) { return esc(r.ramal) + ' <span class="mudo">' + esc(r.nome || '') + '</span>'; } },
+      { t: 'Discou', v: function (r) { return '<b>' + esc(r.numero) + '</b>'; } },
+      { t: 'Erro', v: function (r) { return P.estado('alerta', r.tipo); } },
+      { t: 'Provável número certo', v: function (r) { return r.sugestao ? esc(r.sugestao) : '<span class="mudo">—</span>'; } },
+      { t: 'Depois', v: function (r) {
+          return r.refez_em ? P.estado(r.refez_ok ? 'ok' : 'neutro', 'refez às ' + r.refez_em.substr(11, 5) + (r.refez_ok ? ', completou' : ', não completou')) +
+            ' <span class="mudo">' + esc(r.refez_numero) + '</span>' : '<span class="mudo">não ligou de novo</span>'; } });
+    var subt = d.total > d.lista.length ? 'mostrando as ' + n(d.lista.length) + ' mais recentes de ' + n(d.total) : n(d.total) + ' discagens, da mais nova para a mais antiga';
+    h += '<div class="secao">' + cartao('Discagens fora do padrão, uma a uma', '<div class="rolagem" style="max-height:640px">' +
+      tabela(cols, d.lista, 'Nenhuma discagem fora do padrão para este filtro.') + '</div>',
+      { semPad: true, sub: subt + ' · <button type="button" class="link" data-an-dis-csv>exportar CSV</button>' }) + '</div>';
+    return h;
+  }
+  function csvDiscagem() {
+    var d = ultimoDis; if (!d) return;
+    var c = function (v) { v = v == null ? '' : String(v); return /[";\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var l = [['data', 'hora', 'ramal', 'nome', 'discou', 'erro', 'provavel_numero_certo', 'refez_em', 'refez_numero', 'refez_completou'].join(';')];
+    d.lista.slice().reverse().forEach(function (r) {
+      l.push([r.inicio.substr(0, 10), r.inicio.substr(11, 8), r.ramal, r.nome, r.numero, r.tipo, r.sugestao, r.refez_em, r.refez_numero, r.refez_em ? (r.refez_ok ? 'sim' : 'não') : ''].map(c).join(';'));
+    });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + l.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'discagem-fora-do-padrao-' + d.de + (d.ate !== d.de ? '-a-' + d.ate : '') + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
+
   // ------------------------------------------------------------ detalhamento das ligacoes (uma a uma)
   var ultimoLig = null;
   function quem(nome, ramal) { return nome ? esc(nome) + ' <small class="mudo">' + esc(ramal) + '</small>' : 'Ramal ' + esc(ramal); }
@@ -734,7 +809,7 @@
   function agendaRegistro(d) {
     clearTimeout(tReg);
     var m = modo;
-    if ((m !== 'registro' && m !== 'ligacoes') || d.ate !== OP.hoje) return;
+    if ((m !== 'registro' && m !== 'ligacoes' && m !== 'discagem') || d.ate !== OP.hoje) return;
     tReg = setTimeout(function () {
       var digitando = document.activeElement && document.activeElement.id === 'an-lig-num';
       if (modo === m && !sec.hidden && !document.hidden && !digitando) carrega(); else agendaRegistro(d);
@@ -762,6 +837,11 @@
     if (b) { st.registro.atendente = b.dataset.anRegAg; st.registro.evento = ''; carrega(); return; }
     if (e.target.closest('[data-an-reg-csv]')) { csvRegistro(); return; }
     if (e.target.closest('[data-an-lig-csv]')) { csvLigacoes(); return; }
+    if (e.target.closest('[data-an-dis-csv]')) { csvDiscagem(); return; }
+    b = e.target.closest('[data-an-dis-ramal]');
+    if (b) { st.discagem.ramal = b.dataset.anDisRamal; carrega(); return; }
+    b = e.target.closest('[data-an-dis-tipo]');
+    if (b) { st.discagem.tipo = b.dataset.anDisTipo; carrega(); return; }
     b = e.target.closest('[data-an-lig-desf]');
     if (b) { st.ligacoes.desfecho = b.dataset.anLigDesf; var sd = $('#an-lig-desf'); if (sd) sd.value = st.ligacoes.desfecho; carrega(); return; }
     b = e.target.closest('[data-an-ir-fila]');
@@ -775,6 +855,8 @@
     else if (t.id === 'an-fila') { st[modo].fila = t.value; if (modo === 'registro') st.registro.atendente = ''; carrega(); }
     else if (t.id === 'an-reg-ag') { st.registro.atendente = t.value; carrega(); }
     else if (t.id === 'an-reg-ev') { st.registro.evento = t.value; carrega(); }
+    else if (t.id === 'an-dis-ramal') { st.discagem.ramal = t.value; carrega(); }
+    else if (t.id === 'an-dis-tipo') { st.discagem.tipo = t.value; carrega(); }
     else if (t.id === 'an-lig-desf') { st.ligacoes.desfecho = t.value; carrega(); }
     else if (t.id === 'an-lig-ramal') { st.ligacoes.ramal = t.value; carrega(); }
     else if (t.id === 'an-lig-num') { st.ligacoes.numero = t.value.replace(/\D/g, ''); carrega(); }
