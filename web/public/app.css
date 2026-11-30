@@ -424,3 +424,5 @@ details.ver-tabela table { margin-top: 6px; font-size: 12px; }
 
 /* ---------------- registro da fila ---------------- */
 button.link { background: none; border: 0; padding: 0; color: var(--azul, #257de0); cursor: pointer; font: inherit; text-decoration: underline dotted; }
+.lig-xf { font-weight: 600; white-space: nowrap; }
+.lig-na { color: var(--critico, #c62828); }

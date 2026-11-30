@@ -417,6 +417,7 @@ COLUNAS_ENTRADA = (
     ("ramal", "VARCHAR(20) NOT NULL DEFAULT '' AFTER atendente"),
     ("conversa_atendente", "INT NULL AFTER conversa"),
     ("repassada_para", "VARCHAR(20) NOT NULL DEFAULT '' AFTER conversa_atendente"),
+    ("trilha", "TEXT NULL AFTER repassada_para"),
 )
 
 def garante_colunas(st, db):
@@ -434,19 +435,55 @@ def garante_colunas(st, db):
     sys.stderr.write('%s colunas novas em entrada: %s (reavaliando desde %s)\n' % (datetime.datetime.now(), ', '.join(c for c, d in faltam), INICIO_HIST))
 
 def pernas_fila(cur, desde):
-    """Pernas Local/<ramal>@from-queue-<id>;2 atendidas, pelo nome do canal: a de from-internal e o atendente
-    (billsec = tempo real dele); a de from-internal-xfer e o repasse (dst = para quem transferiu)."""
-    cur.execute("SELECT channel, dcontext, dst, billsec FROM asteriskcdrdb.cdr WHERE calldate >= %s"
-                " AND channel LIKE 'Local/%%@from-queue-%%;2' AND disposition = 'ANSWERED' ORDER BY calldate", (desde,))
+    """Pernas Local/<ramal>@from-queue-<id>;2 pelo nome do canal: a de from-internal atendida e o atendente
+    (billsec = tempo real dele); as de from-internal-xfer sao os repasses (dst = destino, dstchannel = canal
+    que tocou: Local/...;1 quando o destino e uma fila, SIP/<ramal>- quando e um ramal)."""
+    cur.execute("SELECT calldate, channel, dcontext, dst, dstchannel, disposition, billsec FROM asteriskcdrdb.cdr"
+                " WHERE calldate >= %s AND channel LIKE 'Local/%%@from-queue-%%;2'"
+                " AND (disposition = 'ANSWERED' OR dcontext = 'from-internal-xfer') ORDER BY calldate", (desde,))
     pernas = {}
-    for ch, ctx, dst, bill in cur.fetchall():
-        x = pernas.setdefault(ch, {'conv': None, 'para': ''})
+    for cd, ch, ctx, dst, dch, disp, bill in cur.fetchall():
+        x = pernas.setdefault(ch, {'conv': None, 'ini': None, 'xf': []})
         if ctx == 'from-internal-xfer':
-            if not x['para']:
-                x['para'] = dst or ''
-        elif x['conv'] is None:
-            x['conv'] = int(bill or 0)
+            x['xf'].append((cd, dst or '', dch or '', disp, int(bill or 0)))
+        elif x['conv'] is None and disp == 'ANSWERED':
+            x['conv'], x['ini'] = int(bill or 0), cd
+
     return pernas
+
+RX_FILA_LOCAL = re.compile(r'^Local/(\d+)@from-queue-[^;]+;1$')
+RX_RAMAL = re.compile(r'^(?:SIP|PJSIP)/(\d+)-')
+
+def trilha_fila(dch, fila, pernas):
+    """Segue a ligacao a partir do canal que a fila chamou: quem atendeu, quanto falou, para onde transferiu,
+    e de novo no destino (outra fila ou ramal), ate 6 passos. Passos: at (atendeu), xf (transferiu), na (nao atendeu)."""
+    passos = []
+    while dch and len(passos) < 12:
+        m = RX_FILA_LOCAL.match(dch)
+        if not m:
+            break
+        ramal = m.group(1)
+        perna = pernas.get(dch[:-2] + ';2')
+        if not perna or perna['conv'] is None:
+            passos.append({'t': 'na', 'fila': fila})
+            break
+        passos.append({'t': 'at', 'fila': fila, 'ramal': ramal, 'ini': str(perna['ini']), 'conv': perna['conv']})
+        xf = [x for x in perna['xf'] if x[1] and x[1] != ramal]
+        if not xf:
+            break
+        cd, dst, ddc, disp, bill = xf[0]
+        if RX_FILA_LOCAL.match(ddc):
+            passos.append({'t': 'xf', 'para': dst, 'tipo': 'fila', 'ini': str(cd)})
+            fila, dch = dst, ddc
+            continue
+        m2 = RX_RAMAL.match(ddc)
+        passos.append({'t': 'xf', 'para': dst, 'tipo': 'ramal' if m2 or dst.isdigit() else 'outro', 'ini': str(cd)})
+        if disp == 'ANSWERED' and bill > 0:
+            passos.append({'t': 'at', 'fila': '', 'ramal': m2.group(1) if m2 else dst, 'ini': str(cd), 'conv': bill})
+        else:
+            passos.append({'t': 'na', 'fila': ''})
+        break
+    return passos
 
 def processa_entradas(st, db, filas_nome, troncos, nomes):
     desde = st.get('entrada_desde') or INICIO_HIST
@@ -481,6 +518,7 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
         fila = atendente = detalhe = ramal = para = ''
         espera = conversa = 0
         conv_at = None
+        trilha = []
         entrou = [x for x in evs if x[3] == 'ENTERQUEUE']
         fim = [x for x in evs if x[3] in ('CONNECT', 'ABANDON', 'EXITWITHTIMEOUT', 'EXITEMPTY', 'EXITWITHKEY')]
         if entrou:
@@ -498,13 +536,11 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
                     except ValueError:
                         conversa = 0
                 detalhe = u'Atendida' if len(set(x[1] for x in entrou)) == 1 else u'Atendida após estouro de fila'
-                m = re.match(r'^Local/(\d+)@from-queue-[^;]+;1$', dch)
-                if m:
-                    ramal = m.group(1)
-                    pr = pernas.get(dch[:-2] + ';2')
-                    if pr:
-                        conv_at = pr['conv']
-                        para = pr['para'] if pr['para'] != ramal else ''
+                trilha = trilha_fila(dch, fila, pernas)
+                if trilha and trilha[0]['t'] == 'at':
+                    ramal, conv_at = trilha[0]['ramal'], trilha[0]['conv']
+                    if len(trilha) > 1 and trilha[1]['t'] == 'xf':
+                        para = trilha[1]['para']
                 if not para:
                     tr = [x for x in evs if x[3] in TRANSFERENCIAS and (x[4] or '').isdigit()]
                     if tr:
@@ -538,19 +574,24 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
             desf, detalhe = 'ATENDIDA', u'Atendida direto no ramal'
         else:
             desf, detalhe = 'OUTRO', u'%s / %s' % (ctx, app)
+        if desf == 'ATENDIDA' and not trilha:
+            m = RX_RAMAL.match(dch)
+            if m and not ramal:
+                ramal = m.group(1)
+            trilha = [{'t': 'at', 'fila': fila, 'ramal': ramal, 'ini': str(cd), 'conv': conv_at if conv_at is not None else int(bill or 0)}] if ramal else []
         origem = src or ''
         norm = normaliza(origem) if digitos(origem) else ''
         out.append((u, cd, tronco[:32], (did or '')[:50], origem[:40], norm[-8:] if len(norm) >= 8 else '',
                     desf, detalhe[:80], fila, filas_nome.get(fila, fila)[:40], atendente[:80], espera, dur, conversa,
-                    ramal[:20], conv_at, para[:20]))
+                    ramal[:20], conv_at, para[:20], json.dumps(trilha, separators=(',', ':')) if trilha else None))
     for i in range(0, len(out), 500):
         cur.executemany(
             "INSERT INTO entrada (uniqueid,inicio,tronco,linha,origem,num8,desfecho,detalhe,fila,fila_nome,atendente,espera,duracao,conversa,"
-            "ramal,conversa_atendente,repassada_para) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+            "ramal,conversa_atendente,repassada_para,trilha) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
             " ON DUPLICATE KEY UPDATE inicio=VALUES(inicio),tronco=VALUES(tronco),linha=VALUES(linha),origem=VALUES(origem),"
             "num8=VALUES(num8),desfecho=VALUES(desfecho),detalhe=VALUES(detalhe),fila=VALUES(fila),fila_nome=VALUES(fila_nome),"
             "atendente=VALUES(atendente),espera=VALUES(espera),duracao=VALUES(duracao),conversa=VALUES(conversa),"
-            "ramal=VALUES(ramal),conversa_atendente=VALUES(conversa_atendente),repassada_para=VALUES(repassada_para)",
+            "ramal=VALUES(ramal),conversa_atendente=VALUES(conversa_atendente),repassada_para=VALUES(repassada_para),trilha=VALUES(trilha)",
             out[i:i + 500])
     db.commit()
     # na proxima execucao basta reavaliar as ultimas 2 horas

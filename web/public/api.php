@@ -17,6 +17,7 @@ try {
     elseif ($f === 'analise_opcoes') { exige(pode('analise')); json_saida(analise_opcoes()); }
     elseif ($f === 'analise_comp') { exige(pode('analise')); json_saida(analise_comp()); }
     elseif ($f === 'analise_fila') { exige(pode('analise')); json_saida(analise_fila()); }
+    elseif ($f === 'analise_ligacoes') { exige(pode('analise')); json_saida(analise_ligacoes()); }
     elseif ($f === 'analise_registro') { exige(pode('analise')); json_saida(analise_registro()); }
     elseif ($f === 'analise_tronco') { exige(pode('analise') && escopo() === null); json_saida(analise_tronco()); }
     elseif ($f === 'escutar') { exige(pode('escuta')); json_saida(escutar(exige_post_csrf())); }
@@ -640,6 +641,97 @@ function analise_fila() {
     $r['serie_tipo'] = $tipo;
     $r['serie'] = q("SELECT $expr k, SUM(desfecho = 'ATENDIDA') atendidas, SUM(desfecho <> 'ATENDIDA') perdidas $we GROUP BY k ORDER BY k", $pe)->fetchAll();
     return $r;
+}
+
+// detalhamento das ligacoes recebidas, uma a uma: por onde passou (URA, filas, estouros), quem atendeu,
+// quanto falou e para quem foi transferida (ramal ou outra fila, e quem atendeu la), na ordem.
+function analise_ligacoes() {
+    $P = analise_periodo('');
+    $e = escopo();
+    $fila = arg('fila');
+    $filas = mapa_status('filas');
+    $nomes = mapa_status('ramais');
+    if ($fila !== '' && (!isset($filas[$fila]) || ($e !== null && !in_array($fila, $e['filas'], true)))) throw new Exception('Fila sem acesso.', 400);
+    list($es, $ep) = escopo_sql('fila', 'fila');
+    $w = "inicio >= ? AND inicio < ?$es"; $p = array_merge(array($P['ini'], $P['fim']), $ep);
+    if ($fila !== '') { $w .= ' AND fila = ?'; $p[] = $fila; }
+    $num = preg_replace('/\D/', '', arg('numero'));
+    if ($num !== '') { $w .= ' AND origem LIKE ?'; $p[] = '%' . $num . '%'; }
+    $rows = q("SELECT uniqueid, inicio, tronco, linha, origem, desfecho, detalhe, fila, fila_nome, atendente, ramal, espera, duracao,
+                      conversa, conversa_atendente, repassada_para, trilha, retorno_em
+               FROM entrada WHERE $w ORDER BY inicio", $p)->fetchAll();
+    // passagens pelas filas (estouro de uma fila para outra, abandono, tecla) vindas do queue_log
+    $ev = array();
+    $nomes_ev = array('CONNECT' => 'atendida', 'ABANDON' => 'abandonou', 'EXITWITHTIMEOUT' => 'estourou', 'EXITWITHKEY' => 'saiu por tecla', 'EXITEMPTY' => 'fila vazia');
+    if ($rows) {
+        $st = q("SELECT callid, ts, fila, evento, d1, d2, d3 FROM fila_evento WHERE ts >= ? AND ts < ? + INTERVAL 3 HOUR
+                 AND evento IN ('ENTERQUEUE', 'CONNECT', 'ABANDON', 'EXITWITHTIMEOUT', 'EXITWITHKEY', 'EXITEMPTY') ORDER BY ts, id", array($P['ini'], $P['fim']));
+        while ($r = $st->fetch()) {
+            $c = $r['callid'];
+            if ($r['evento'] === 'ENTERQUEUE') { $ev[$c][] = array('fila' => $r['fila'], 'ev' => '', 'espera' => null); continue; }
+            if (empty($ev[$c])) continue;
+            $k = count($ev[$c]) - 1;
+            if ($ev[$c][$k]['ev'] !== '') continue;
+            $ev[$c][$k]['ev'] = $nomes_ev[$r['evento']];
+            $esp = $r['evento'] === 'CONNECT' ? $r['d1'] : ($r['evento'] === 'EXITWITHKEY' ? $r['d2'] : $r['d3']);
+            $ev[$c][$k]['espera'] = is_numeric($esp) ? (int)$esp : null;
+        }
+    }
+    $nf = function ($c) use ($filas) { return isset($filas[$c]) ? $filas[$c] : $c; };
+    $nr = function ($r) use ($nomes) { return isset($nomes[$r]) && $nomes[$r] !== '' ? $nomes[$r] : ''; };
+    $filtro = arg('desfecho');
+    $ramal_f = preg_replace('/\D/', '', arg('ramal'));
+    $c = array('total' => 0, 'atendidas' => 0, 'transferidas' => 0, 'nao_atendidas' => 0, 'conv_soma' => 0, 'conv_n' => 0, 'esp_soma' => 0, 'esp_n' => 0);
+    $lista = array(); $ramais_vistos = array();
+    foreach ($rows as $r) {
+        $t = $r['trilha'] ? json_decode($r['trilha'], true) : array();
+        if (!is_array($t)) $t = array();
+        $passos = array();
+        foreach ($t as $x) {
+            if ($x['t'] === 'at') {
+                $passos[] = array('t' => 'at', 'fila' => (string)$x['fila'], 'fila_nome' => $x['fila'] !== '' ? $nf($x['fila']) : '', 'ramal' => (string)$x['ramal'],
+                                  'nome' => $nr($x['ramal']), 'ini' => $x['ini'], 'conv' => (int)$x['conv']);
+                $ramais_vistos[$x['ramal']] = true;
+            } elseif ($x['t'] === 'xf') {
+                $passos[] = array('t' => 'xf', 'para' => (string)$x['para'], 'tipo' => $x['tipo'], 'ini' => $x['ini'],
+                                  'nome' => $x['tipo'] === 'fila' ? $nf($x['para']) : $nr($x['para']));
+            } else {
+                $passos[] = array('t' => 'na', 'fila' => (string)$x['fila'], 'fila_nome' => $x['fila'] !== '' ? $nf($x['fila']) : '');
+            }
+        }
+        $filas_pass = array();
+        if (isset($ev[$r['uniqueid']])) foreach ($ev[$r['uniqueid']] as $x) $filas_pass[] = array('fila' => $x['fila'], 'nome' => $nf($x['fila']), 'ev' => $x['ev'], 'espera' => $x['espera']);
+        $transf = $r['repassada_para'] !== '';
+        $at = $r['desfecho'] === 'ATENDIDA';
+        if ($ramal_f !== '') {
+            $tem = false;
+            foreach ($passos as $x) if (($x['t'] === 'at' && $x['ramal'] === $ramal_f) || ($x['t'] === 'xf' && $x['para'] === $ramal_f)) $tem = true;
+            if (!$tem) continue;
+        }
+        $c['total']++;
+        if ($at) $c['atendidas']++; else $c['nao_atendidas']++;
+        if ($transf) $c['transferidas']++;
+        $conv = $r['conversa_atendente'] !== null ? (int)$r['conversa_atendente'] : (int)$r['conversa'];
+        if ($at) { $c['conv_soma'] += $conv; $c['conv_n']++; }
+        if ($at && $r['fila'] !== '') { $c['esp_soma'] += (int)$r['espera']; $c['esp_n']++; }
+        if ($filtro === 'ATENDIDA' && !$at) continue;
+        if ($filtro === 'NAO' && $at) continue;
+        if ($filtro === 'TRANSF' && !$transf) continue;
+        $lista[] = array('id' => $r['uniqueid'], 'inicio' => $r['inicio'], 'origem' => $r['origem'], 'did' => $r['linha'], 'tronco' => $r['tronco'],
+                         'desfecho' => $r['desfecho'], 'detalhe' => $r['detalhe'], 'fila' => $r['fila'], 'fila_nome' => $r['fila'] !== '' ? $nf($r['fila']) : '',
+                         'espera' => (int)$r['espera'], 'duracao' => (int)$r['duracao'], 'atendente' => $r['atendente'], 'ramal' => $r['ramal'],
+                         'conversa' => $at ? $conv : null, 'transferida' => $r['repassada_para'], 'filas' => $filas_pass, 'passos' => $passos,
+                         'retorno' => $r['retorno_em']);
+    }
+    $c['conversa_media'] = $c['conv_n'] ? (int)round($c['conv_soma'] / $c['conv_n']) : null;
+    $c['espera_media'] = $c['esp_n'] ? (int)round($c['esp_soma'] / $c['esp_n']) : null;
+    $total = count($lista);
+    $lista = array_reverse(array_slice($lista, -1500));
+    $rs = array();
+    foreach (array_keys($ramais_vistos) as $x) $rs[] = array('ramal' => (string)$x, 'nome' => $nr($x));
+    usort($rs, function ($a, $b) { return strcmp($a['nome'] . $a['ramal'], $b['nome'] . $b['ramal']); });
+    return array('de' => $P['de'], 'ate' => $P['ate'], 'dias' => $P['dias'], 'fila' => $fila, 'desfecho' => $filtro, 'ramal' => $ramal_f,
+                 'numero' => $num, 'numeros' => $c, 'ramais' => $rs, 'lista' => $lista, 'total' => $total);
 }
 
 // registro da fila, passagem a passagem (o antigo "relatorios"): cada entrada numa fila e como ela terminou ali.

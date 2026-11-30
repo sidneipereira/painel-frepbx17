@@ -66,6 +66,12 @@ Atendente, tempo e repasse: o registro principal de uma atendida na fila tem `ds
 (`billsec` → `conversa_atendente`) e o de `from-internal-xfer` dá o destino do repasse (`dst` → `repassada_para`).
 Esses registros são lidos pelo `calldate` (a tabela `cdr` só tem índice em `uniqueid`; nada de junção por canal).
 
+A trilha (`entrada.trilha`, JSON) segue a ligação a partir daí: atendimento (`at`: fila, ramal, início, segundos
+falados), transferência (`xf`: destino e se é ramal ou fila) e destino que não atendeu (`na`). Quando o
+`dstchannel` do `from-internal-xfer` é outro `Local/<ramal>@from-queue-…;1`, a transferência foi para uma fila
+e a perna `;2` desse canal diz quem atendeu lá (e se transferiu de novo); quando é `SIP/<ramal>-…`, foi direto
+para o ramal e o `billsec` é quanto ele falou.
+
 ### Retornos
 
 Para as não atendidas dos últimos 35 dias, pelos 8 últimos dígitos do número:
@@ -83,7 +89,7 @@ Asterisk, que zeram a cada *Apply Config*.
 
 ## Análise
 
-`analise.js` monta a aba a partir de cinco funções da API, todas sobre o banco `painel` (o AMI não é usado):
+`analise.js` monta a aba a partir de seis funções da API, todas sobre o banco `painel` (o AMI não é usado):
 
 | Função | Parâmetros | Devolve |
 |---|---|---|
@@ -91,6 +97,7 @@ Asterisk, que zeram a cada *Apply Config*.
 | `analise_comp` | `de_a`, `ate_a`, `de_b`, `ate_b`, `fila`, `tronco`, `corte` | o resumo de cada período |
 | `analise_fila` | `de`, `ate`, `fila` | resumo, mapa de calor, faixas de espera, atendentes, série |
 | `analise_registro` | `de`, `ate`, `fila`, `atendente`, `evento` | números, atendentes e eventos do período, até 1500 passagens (as mais recentes) |
+| `analise_ligacoes` | `de`, `ate`, `fila`, `desfecho` (`ATENDIDA`, `TRANSF`, `NAO`), `ramal`, `numero` | números do período, ramais vistos e até 1500 ligações com filas percorridas e trilha |
 | `analise_tronco` | `de`, `ate`, `tronco` | uma linha por tronco (com o pico de simultâneas) e as séries |
 
 `corte` (`HH:MM`) encerra o último dia de cada período nessa hora. Filtrar por fila recorta as entrantes
@@ -118,7 +125,7 @@ Recusas também são gravadas. Sem o registro, não há escuta.
 | `saida` | uma linha por chamada feita: ramal, número, tipo, resultado, grupo e motivo da falha, tempos |
 | `saida_tentativa` | cada tentativa por tronco de uma saída |
 | `fila_evento` | eventos do `queue_log` |
-| `entrada` | uma linha por chamada recebida: desfecho, fila, atendente, ramal, espera, conversa (e só do atendente), repasse, retornos |
+| `entrada` | uma linha por chamada recebida: desfecho, fila, atendente, ramal, espera, conversa (e só do atendente), repasse, trilha de atendimentos e transferências, retornos |
 | `usuarios` | acessos ao painel (hash bcrypt, perfil, filas e abas permitidas) |
 | `login_falha` | tentativas de login erradas por IP (limpas após 1 dia) |
 | `escuta` | auditoria dos pedidos de escuta de ligações |

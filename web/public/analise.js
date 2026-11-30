@@ -1,4 +1,5 @@
-// Aba "Análise": comparar períodos, analisar uma fila, o registro de cada passagem pela fila e o volume por tronco.
+// Aba "Análise": comparar períodos, analisar uma fila, o registro de cada passagem pela fila, o detalhamento
+// das ligações (uma a uma, com as transferências) e o volume por tronco.
 // Usa as peças de app.js (window.Painel) e a mesma gaveta de detalhes: todo número leva às chamadas.
 (function () {
   'use strict';
@@ -10,7 +11,7 @@
   var DS_LONGO = ['', 'domingo', 'segunda', 'terça', 'quarta', 'quinta', 'sexta', 'sábado'];
   var ORDEM_DS = [2, 3, 4, 5, 6, 7, 1];                                        // segunda primeiro
   var FAIXAS = ['', 'até 15s', '16 a 30s', '31 a 60s', '1 a 2 min', '2 a 5 min', 'mais de 5 min'];
-  var MODOS = [['comp', 'Comparar períodos'], ['fila', 'Fila'], ['registro', 'Registro da fila'], ['tronco', 'Troncos']];
+  var MODOS = [['comp', 'Comparar períodos'], ['fila', 'Fila'], ['registro', 'Registro da fila'], ['ligacoes', 'Detalhamento das ligações'], ['tronco', 'Troncos']];
   var PRESETS = [
     ['dia', 'Hoje × ontem'], ['dia_sem', 'Hoje × mesmo dia da semana passada'], ['ontem', 'Ontem × anteontem'],
     ['ontem_sem', 'Ontem × mesmo dia da semana anterior'], ['semana', 'Esta semana × semana passada'],
@@ -25,6 +26,7 @@
     comp: { p: 'dia', fila: '', tronco: '', media: false, corte: true },
     fila: { p: '7d', fila: '' },
     registro: { p: 'hoje', fila: '', atendente: '', evento: '' },
+    ligacoes: { p: 'hoje', fila: '', desfecho: '', ramal: '', numero: '' },
     tronco: { p: '7d', tronco: '' }
   };
 
@@ -233,6 +235,15 @@
       h += '<div class="filtros an-filtros">' + selFilas('an-fila', st.registro.fila) +
         '<label>Atendente <select id="an-reg-ag"><option value="">Todos</option></select></label>' +
         '<label>Evento <select id="an-reg-ev"><option value="">Todos</option></select></label>' + botoesPeriodo(st.registro.p) + '</div>';
+    } else if (modo === 'ligacoes') {
+      var L = st.ligacoes;
+      h += '<div class="filtros an-filtros">' + selFilas('an-fila', L.fila) +
+        '<label>Ligações <select id="an-lig-desf">' + [['', 'Todas'], ['ATENDIDA', 'Atendidas'], ['TRANSF', 'Transferidas'], ['NAO', 'Não atendidas']].map(function (o) {
+          return '<option value="' + o[0] + '"' + (o[0] === L.desfecho ? ' selected' : '') + '>' + o[1] + '</option>';
+        }).join('') + '</select></label>' +
+        '<label>Ramal <select id="an-lig-ramal"><option value="">Todos</option></select></label>' +
+        '<label>Número <input id="an-lig-num" type="search" inputmode="numeric" size="12" placeholder="cliente" value="' + esc(L.numero) + '"></label>' +
+        botoesPeriodo(L.p) + '</div>';
     } else {
       h += '<div class="filtros an-filtros">' + selTroncos('an-tronco', st.tronco.tronco) + botoesPeriodo(st.tronco.p) + '</div>';
     }
@@ -265,12 +276,13 @@
       prm = { f: 'analise_' + modo, de: s.faixa[0], ate: s.faixa[1] };
       if (modo === 'fila') prm.fila = s.fila;
       else if (modo === 'registro') { prm.fila = s.fila; prm.atendente = s.atendente; prm.evento = s.evento; }
+      else if (modo === 'ligacoes') { prm.fila = s.fila; prm.desfecho = s.desfecho; prm.ramal = s.ramal; prm.numero = s.numero; }
       else prm.tronco = s.tronco;
     }
     P.api(prm).then(function (d) {
       if (minha !== carregando) return;
       d.corte = prm.corte || '';
-      corpo.innerHTML = modo === 'comp' ? desenhaComp(d) : modo === 'fila' ? desenhaFila(d) : modo === 'registro' ? desenhaRegistro(d) : desenhaTronco(d);
+      corpo.innerHTML = modo === 'comp' ? desenhaComp(d) : modo === 'fila' ? desenhaFila(d) : modo === 'registro' ? desenhaRegistro(d) : modo === 'ligacoes' ? desenhaLigacoes(d) : desenhaTronco(d);
       agendaRegistro(d);
     }).catch(function (e) {
       if (minha === carregando) corpo.innerHTML = '<div class="aviso">Falha ao carregar: ' + esc(e.message) + '</div>';
@@ -630,11 +642,103 @@
     a.download = 'registro-fila-' + (d.fila || 'todas') + '-' + d.de + (d.ate !== d.de ? '-a-' + d.ate : '') + '.csv';
     document.body.appendChild(a); a.click(); a.remove();
   }
+  // ------------------------------------------------------------ detalhamento das ligacoes (uma a uma)
+  var ultimoLig = null;
+  function quem(nome, ramal) { return nome ? esc(nome) + ' <small class="mudo">' + esc(ramal) + '</small>' : 'Ramal ' + esc(ramal); }
+  // caminho antes de alguem atender: filas por onde passou e como saiu de cada uma
+  function caminho(r) {
+    if (!r.filas.length) return r.fila_nome ? esc(r.fila_nome) : '<span class="mudo">—</span>';
+    return r.filas.map(function (f) {
+      var ev = f.ev && f.ev !== 'atendida' ? ' <small class="mudo">' + esc(f.ev) + (f.espera != null ? ' ' + dur(f.espera) : '') + '</small>' : '';
+      return esc(f.nome) + ev;
+    }).join(' <span class="mudo">›</span> ');
+  }
+  // o que veio depois do primeiro atendente: transferencias e quem atendeu em cada destino
+  function depois(r) {
+    var p = r.passos.slice(1);
+    if (!p.length) return '';
+    var h = [], i;
+    for (i = 0; i < p.length; i++) {
+      var x = p[i];
+      if (x.t === 'xf') h.push('<span class="lig-xf">→ ' + (x.tipo === 'fila' ? 'fila ' + esc(x.nome || x.para) : quem(x.nome, x.para)) + '</span>');
+      else if (x.t === 'at') h.push((x.fila && p[i - 1] && p[i - 1].tipo === 'fila' ? quem(x.nome, x.ramal) + ' ' : '') + '<span class="mudo">falou ' + dur(x.conv) + '</span>');
+      else h.push('<span class="lig-na">não atendeu</span>');
+    }
+    return h.join(' ');
+  }
+  function desenhaLigacoes(d) {
+    ultimoLig = d;
+    var c = d.numeros, multi = d.de !== d.ate, L = st.ligacoes;
+    L.ramal = d.ramal; L.desfecho = d.desfecho;
+    var sel = $('#an-lig-ramal');
+    if (sel) sel.innerHTML = '<option value="">Todos (' + d.ramais.length + ')</option>' + d.ramais.map(function (x) {
+      return '<option value="' + esc(x.ramal) + '"' + (x.ramal === d.ramal ? ' selected' : '') + '>' + esc(x.nome ? x.nome + ' · ' + x.ramal : x.ramal) + '</option>';
+    }).join('');
+    var nome = d.fila ? (OP.filas[d.fila] || d.fila) : (OP.restrito ? 'Todas as minhas filas' : 'Todas as ligações recebidas');
+    var h = '<div class="an-periodos"><span><b>' + esc(nome) + '</b></span><span>' + esc(rotPer(d.de, d.ate)) + '</span>' +
+      (d.ramal ? '<span>passaram pelo ramal <b>' + esc(d.ramal) + '</b></span>' : '') + (d.numero ? '<span>número com <b>' + esc(d.numero) + '</b></span>' : '') +
+      (d.ate === OP.hoje ? '<span class="mudo">atualiza sozinho a cada minuto</span>' : '') + '</div>' + avisoHistorico([['o período', d.de]]);
+    var T = function (rot, val, det, f, cls) {
+      return f !== null && val !== '0' ? '<button class="tile' + (cls ? ' ' + cls : '') + '" data-an-lig-desf="' + f + '"><span class="rot">' + esc(rot) + '</span><span class="val">' + val +
+        '</span><span class="det">' + (det || '&nbsp;') + '</span><span class="ver">Ver na lista ›</span></button>' : P.tileEstatico(rot, val, det, cls);
+    };
+    h += '<div class="tiles">' +
+      T('Recebidas', n(c.total), d.dias > 1 ? fmtN(c.total / d.dias) + ' por dia em média' : 'no dia', '') +
+      T('Atendidas', n(c.atendidas), fmtP(taxa(c.atendidas, c.total)) + ' das recebidas', 'ATENDIDA') +
+      T('Transferidas', n(c.transferidas), fmtP(taxa(c.transferidas, c.atendidas)) + ' das atendidas', 'TRANSF') +
+      T('Não atendidas', n(c.nao_atendidas), 'abandono, URA, fora do horário…', 'NAO', c.nao_atendidas ? 'ruim' : '') +
+      T('Espera média', c.espera_media == null ? '—' : dur(c.espera_media), 'na fila, até atender', null) +
+      T('Conversa média', c.conversa_media == null ? '—' : dur(c.conversa_media), 'com o primeiro atendente', null) + '</div>';
+    var D_ = P.DESFECHO;
+    var cols = [];
+    if (multi) cols.push({ t: 'Data', v: function (r) { return '<span class="mudo">' + esc(br(r.inicio.substr(0, 10))) + '</span>'; } });
+    cols.push(
+      { t: 'Hora', v: function (r) { return esc(r.inicio.substr(11, 8)); } },
+      { t: 'Cliente', v: function (r) { return esc(r.origem) + (r.did ? '<br><small class="mudo">' + esc(r.did) + '</small>' : ''); } },
+      { t: 'Caminho', v: caminho },
+      { t: 'Resultado', v: function (r) {
+          var at = r.desfecho === 'ATENDIDA';
+          return P.estado(at ? (r.transferida ? 'azul' : 'ok') : 'critico', at ? (r.transferida ? 'Atendida e transferida' : 'Atendida') : (D_[r.desfecho] || r.desfecho)) +
+            (!at && r.detalhe ? '<br><small class="mudo">' + esc(r.detalhe) + '</small>' : '') +
+            (!at && r.retorno ? '<br><small class="mudo">retornada ' + esc(r.retorno.substr(8, 2) + '/' + r.retorno.substr(5, 2) + ' ' + r.retorno.substr(11, 5)) + '</small>' : ''); } },
+      { t: 'Espera', n: 1, v: function (r) { return r.fila ? dur(r.espera) : '<span class="mudo">—</span>'; } },
+      { t: 'Atendeu', v: function (r) { var a = r.passos[0]; return a && a.t === 'at' ? quem(a.nome || r.atendente, a.ramal) : (r.atendente ? esc(r.atendente) : ''); } },
+      { t: 'Falou', n: 1, v: function (r) { return r.conversa == null ? '<span class="mudo">—</span>' : dur(r.conversa); } },
+      { t: 'Transferida para', v: depois },
+      { t: 'Total', n: 1, v: function (r) { return '<span class="mudo">' + dur(r.duracao) + '</span>'; } });
+    var subt = d.total > d.lista.length ? 'mostrando as ' + n(d.lista.length) + ' mais recentes de ' + n(d.total) + '; reduza o período para ver o resto' : n(d.total) + ' ligações, da mais nova para a mais antiga';
+    h += '<div class="secao">' + cartao('Ligações, uma a uma', '<div class="rolagem" style="max-height:680px">' +
+      tabela(cols, d.lista, 'Nenhuma ligação para este filtro.') + '</div>',
+      { semPad: true, sub: subt + ' · <button type="button" class="link" data-an-lig-csv>exportar CSV</button>' }) + '</div>';
+    return h;
+  }
+  function csvLigacoes() {
+    var d = ultimoLig; if (!d) return;
+    var c = function (v) { v = v == null ? '' : String(v); return /[";\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; };
+    var txt = function (r) {
+      return r.passos.map(function (x) {
+        return x.t === 'at' ? (x.nome ? x.nome + ' ' : '') + '(' + x.ramal + ') falou ' + x.conv + 's' : x.t === 'xf' ? 'transferiu para ' + (x.tipo === 'fila' ? 'a fila ' : '') + (x.nome || x.para) + (x.nome && x.tipo !== 'fila' ? ' (' + x.para + ')' : '') : 'não atendeu';
+      }).join(' > ');
+    };
+    var l = [['data', 'hora', 'cliente', 'did', 'tronco', 'filas', 'resultado', 'detalhe', 'espera_s', 'atendente', 'ramal', 'falou_s', 'transferida_para', 'trilha', 'duracao_total_s'].join(';')];
+    d.lista.slice().reverse().forEach(function (r) {
+      l.push([r.inicio.substr(0, 10), r.inicio.substr(11, 8), r.origem, r.did, r.tronco, r.filas.map(function (f) { return f.nome + (f.ev ? ' (' + f.ev + ')' : ''); }).join(' > '),
+        P.DESFECHO[r.desfecho] || r.desfecho, r.detalhe, r.fila ? r.espera : '', r.atendente, r.ramal, r.conversa, r.transferida, txt(r), r.duracao].map(c).join(';'));
+    });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob(['﻿' + l.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
+    a.download = 'ligacoes-' + (d.fila || 'todas') + '-' + d.de + (d.ate !== d.de ? '-a-' + d.ate : '') + '.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+  }
   // periodo que inclui hoje: recarrega a cada minuto enquanto a tela estiver aberta
   function agendaRegistro(d) {
     clearTimeout(tReg);
-    if (modo !== 'registro' || d.ate !== OP.hoje) return;
-    tReg = setTimeout(function () { if (modo === 'registro' && !sec.hidden && !document.hidden) carrega(); else agendaRegistro(d); }, 60000);
+    var m = modo;
+    if ((m !== 'registro' && m !== 'ligacoes') || d.ate !== OP.hoje) return;
+    tReg = setTimeout(function () {
+      var digitando = document.activeElement && document.activeElement.id === 'an-lig-num';
+      if (modo === m && !sec.hidden && !document.hidden && !digitando) carrega(); else agendaRegistro(d);
+    }, 60000);
   }
 
   // ------------------------------------------------------------ eventos
@@ -657,6 +761,9 @@
     b = e.target.closest('[data-an-reg-ag]');
     if (b) { st.registro.atendente = b.dataset.anRegAg; st.registro.evento = ''; carrega(); return; }
     if (e.target.closest('[data-an-reg-csv]')) { csvRegistro(); return; }
+    if (e.target.closest('[data-an-lig-csv]')) { csvLigacoes(); return; }
+    b = e.target.closest('[data-an-lig-desf]');
+    if (b) { st.ligacoes.desfecho = b.dataset.anLigDesf; var sd = $('#an-lig-desf'); if (sd) sd.value = st.ligacoes.desfecho; carrega(); return; }
     b = e.target.closest('[data-an-ir-fila]');
     if (b) { st.fila.fila = b.dataset.anIrFila; modo = 'fila'; localStorage.setItem('painel-analise-modo', modo); monta(); carrega(); return; }
     b = e.target.closest('[data-an-ir-tronco]');
@@ -668,6 +775,9 @@
     else if (t.id === 'an-fila') { st[modo].fila = t.value; if (modo === 'registro') st.registro.atendente = ''; carrega(); }
     else if (t.id === 'an-reg-ag') { st.registro.atendente = t.value; carrega(); }
     else if (t.id === 'an-reg-ev') { st.registro.evento = t.value; carrega(); }
+    else if (t.id === 'an-lig-desf') { st.ligacoes.desfecho = t.value; carrega(); }
+    else if (t.id === 'an-lig-ramal') { st.ligacoes.ramal = t.value; carrega(); }
+    else if (t.id === 'an-lig-num') { st.ligacoes.numero = t.value.replace(/\D/g, ''); carrega(); }
     else if (t.id === 'an-tronco') { st[modo].tronco = t.value; carrega(); }
     else if (t.id === 'an-corte') { st.comp.corte = t.checked; carrega(); }
     else if (t.id === 'an-media') { st.comp.media = t.checked; carrega(); }

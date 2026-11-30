@@ -69,6 +69,7 @@ CREATE TABLE IF NOT EXISTS entrada (
   conversa            INT         NOT NULL DEFAULT 0,
   conversa_atendente  INT         NULL,
   repassada_para      VARCHAR(20) NOT NULL DEFAULT '',
+  trilha              TEXT        NULL,
   tentativa_em        DATETIME    NULL,
   retorno_em          DATETIME    NULL,
   atendido_depois_em  DATETIME    NULL,

@@ -1,5 +1,21 @@
 # Histórico de versões
 
+## 1.4.0 — 2026-11-30
+
+**Detalhamento das ligações**, mais um modo da aba Análise: cada ligação recebida, uma a uma.
+
+- Hora, cliente e DID; o caminho pelas filas (com estouros, abandonos e quanto esperou em cada uma);
+  o resultado (atendida, atendida e transferida, ou o motivo de não ter sido atendida, e se foi retornada);
+  quem atendeu, quanto falou e **para quem foi transferida**: um ramal, ou outra fila e quem atendeu lá,
+  quanto essa pessoa falou e as transferências seguintes, na ordem. Também mostra quando o destino não atendeu.
+- Filtros de fila, período, situação (todas, atendidas, transferidas, não atendidas), ramal (qualquer ramal
+  que atendeu ou recebeu a ligação) e número do cliente. Cartões que filtram a lista, CSV com a trilha
+  completa e atualização a cada minuto quando o período inclui hoje.
+
+Coletor: `entrada.trilha` (JSON) guarda a sequência de atendimentos e transferências, montada pelas pernas
+`Local/…;1` e `;2` do CDR e pelos registros `from-internal-xfer`. A coluna é criada na primeira execução,
+que reavalia o histórico desde `inicio_historico`.
+
 ## 1.3.0 — 2026-11-30
 
 **Registro da fila**, um quarto modo na aba Análise (o que fazia o antigo relatório de filas):
