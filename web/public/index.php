@@ -1,7 +1,7 @@
 <?php
 require '/opt/painel-telefonia/web/lib.php';
 exige_login_pagina();
-$v = '19';
+$v = '20';
 $esc = escopo();
 $nome = $_SESSION['nome'];
 $partes = preg_split('/\s+/', trim($nome));
@@ -43,14 +43,14 @@ $iniciais = mb_strtoupper(mb_substr($partes[0], 0, 1, 'UTF-8') . (count($partes)
 <main>
   <?php if (pode('vivo')): ?><section id="aba-vivo" class="aba" hidden></section><?php endif; ?>
   <?php if (pode('filas')): ?><section id="aba-filas" class="aba" hidden></section><?php endif; ?>
-  <?php if (pode('entrada')): ?><section id="aba-entrada" class="aba" hidden>
-    <div class="filtros" data-alvo="entrada"></div>
-    <div id="entrada-corpo"></div>
-  </section><?php endif; ?>
-  <?php if (pode('saida')): ?><section id="aba-saida" class="aba" hidden>
-    <div class="filtros" data-alvo="saida"></div>
-    <div id="saida-corpo"></div>
-  </section><?php endif; ?>
+  <?php if (pode('entrada')): ?><section id="aba-entrada" class="aba" hidden><div class="lay">
+    <aside class="fd-lista lay-menu" aria-label="Período"><div class="fd-rot">Período</div><div class="filtros" data-alvo="entrada"></div></aside>
+    <div class="lay-main" id="entrada-corpo"></div>
+  </div></section><?php endif; ?>
+  <?php if (pode('saida')): ?><section id="aba-saida" class="aba" hidden><div class="lay">
+    <aside class="fd-lista lay-menu" aria-label="Período"><div class="fd-rot">Período</div><div class="filtros" data-alvo="saida"></div></aside>
+    <div class="lay-main" id="saida-corpo"></div>
+  </div></section><?php endif; ?>
   <?php if (pode('analise')): ?><section id="aba-analise" class="aba" hidden></section><?php endif; ?>
   <?php if (eh_admin()): ?><section id="aba-usuarios" class="aba" hidden></section><?php endif; ?>
 </main>

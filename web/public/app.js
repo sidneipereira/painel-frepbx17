@@ -66,6 +66,15 @@
     return '<div class="tile' + (cls ? ' ' + cls : '') + '" style="cursor:default"><span class="rot">' + esc(rot) + '</span><span class="val">' + val +
       '</span><span class="det">' + (det || '&nbsp;') + '</span></div>';
   }
+  // menu lateral das telas (mesmo visual da lista de filas): itens [{k, nome, det, sel, alerta, marca}]
+  function menuLado(rotulo, itens, attr, rodape) {
+    return '<aside class="fd-lista lay-menu" aria-label="' + esc(rotulo) + '"><div class="fd-rot">' + esc(rotulo) + '</div>' + itens.map(function (i) {
+      return '<button type="button" class="fd-item' + (i.sel ? ' sel' : '') + (i.alerta ? ' alerta' : '') + '" ' + attr + '="' + esc(i.k) + '"' +
+        (i.sel ? ' aria-current="true"' : '') + '><span class="fd-i-nome">' + esc(i.nome) +
+        (i.marca ? '<span class="fd-i-esp' + (i.alerta ? ' ruim' : '') + '">' + i.marca + '</span>' : '') + '</span>' +
+        (i.det ? '<span class="fd-i-dia">' + i.det + '</span>' : '') + '</button>';
+    }).join('') + (rodape ? '<div class="lay-rodape">' + rodape + '</div>' : '') + '</aside>';
+  }
   function tabela(cols, linhas, vazio, classeLinha, attrLinha) {
     if (!linhas.length) return '<p class="vazio" style="padding:12px 16px">' + esc(vazio || 'Nada no período.') + '</p>';
     var h = '<table><thead><tr>' + cols.map(function (c) { return '<th' + (c.n ? ' class="n"' : '') + '>' + esc(c.t) + '</th>'; }).join('') + '</tr></thead><tbody>';
@@ -443,10 +452,10 @@
       '(o painel passa a contar na coleta seguinte) ou inclua o nome na linha <code>troncos=</code> de <code>/etc/painel-telefonia/coletor.ini</code>.</div>';
   }
   var RESTRITO = document.body.getAttribute('data-restrito') === '1';
+  // horario da ultima coleta do historico (rodape do menu do Ao vivo)
   function faixaStatus(d) {
     if (d.restrito) return '';
-    return '<div class="cartao"><div class="faixa">' +
-      '<span class="fim">Histórico atualizado às ' + (d.coleta ? hora(d.coleta) : '—') + '</span></div></div>';
+    return 'Histórico atualizado às ' + (d.coleta ? hora(d.coleta) : '—');
   }
 
   // ---------- URA: quem esta no menu agora e o que cada um fez hoje
@@ -503,6 +512,7 @@
       '</div>', { sub: 'menu de atendimento · ⏱ = tempo esgotado, ✕ = tecla inválida' }) + '</div>';
   }
 
+  var vivoSec = localStorage.getItem('painel-vivo-sec') || 'geral';
   function desenhaVivo(d) {
     var h = d.erro ? '<div class="aviso">Sem conexão com o Asterisk: ' + esc(d.erro) + '</div>' : '';
     var r = resumoVivo(d), he = d.hoje.entrada, hs = d.hoje.saida, rec = 0;
@@ -511,8 +521,7 @@
     var ativas = chamadasAtivas(d), nEnt = d.em_curso.entrantes.length, nSai = d.em_curso.saidas.length;
 
     h += avisoCanais(d);
-    h += faixaStatus(d);
-    h += '<div class="tiles secao">' +
+    h += '<div class="tiles">' +
       tile('espera', 'Aguardando na fila', r.aguardando, r.aguardando ? 'maior espera ' + dur(r.maior) : 'ninguém aguardando', r.maior > LIMITE_ESPERA ? 'ruim' : (r.aguardando ? 'atencao' : '')) +
       tile('livres', 'Atendentes livres', r.livres + ' <small>de ' + r.online.length + ' online</small>', r.conversa + ' em conversa · ' + r.pausa + ' em pausa', r.online.length && !r.livres ? 'ruim' : '') +
       tile('ativas', 'Chamadas ativas', ativas.length, nEnt + ' entrantes · ' + nSai + ' saintes') +
@@ -544,14 +553,33 @@
       { t: 'Retorno', v: retorno }
     ], d.retornar, 'Nenhuma chamada perdida sem retorno.');
 
-    h += '<div class="grade g-vivo secao">' +
-      '<div class="grade">' + cartao('Chamadas ativas', hl, { semPad: true, sub: nEnt + ' entrantes · ' + nSai + ' saintes' }) + '</div>' +
-      '<div class="grade">' + cartao('Filas', '<div class="rolagem" style="max-height:none">' + tf + '</div>', { semPad: true, sub: 'clique para ver a fila' }) + '</div>' +
-      '<div class="grade">' + cartao('Para retornar', '<div class="rolagem" style="max-height:640px">' + ret + '</div>', { semPad: true, sub: 'perdidas de ontem e hoje' }) + '</div>' +
-      '</div>';
-    if (d.ura && !RESTRITO) h += painelUra(d);
-    $('#aba-vivo').innerHTML = h;
+    var temUra = !!(d.ura && !RESTRITO);
+    if (vivoSec === 'ura' && !temUra) vivoSec = 'geral';
+    var cA = cartao('Chamadas ativas', hl, { semPad: true, sub: nEnt + ' entrantes · ' + nSai + ' saintes' });
+    var cF = cartao('Filas', '<div class="rolagem" style="max-height:none">' + tf + '</div>', { semPad: true, sub: 'clique para ver a fila' });
+    var cR = cartao('Para retornar', '<div class="rolagem" style="max-height:640px">' + ret + '</div>', { semPad: true, sub: 'perdidas de ontem e hoje' });
+    if (vivoSec === 'geral') {
+      h += '<div class="grade g-vivo secao"><div class="grade">' + cA + '</div><div class="grade">' + cF + '</div><div class="grade">' + cR + '</div></div>';
+      if (temUra) h += painelUra(d);
+    } else if (vivoSec === 'ura') h += painelUra(d);
+    else h += '<div class="secao">' + (vivoSec === 'ativas' ? cA : vivoSec === 'filas' ? cF : cR) + '</div>';
+    var naUra = d.em_curso.entrantes.filter(function (c) { return c.fase === 'ura'; }).length;
+    var itens = [
+      { k: 'geral', nome: 'Visão geral', det: 'tudo numa tela' },
+      { k: 'ativas', nome: 'Chamadas ativas', det: nEnt + ' entrantes · ' + nSai + ' saintes', marca: ativas.length ? String(ativas.length) : '' },
+      { k: 'filas', nome: 'Filas', det: r.livres + ' livres · ' + r.online.length + ' online', marca: r.aguardando ? r.aguardando + ' aguardando' : '', alerta: r.maior > LIMITE_ESPERA },
+      { k: 'retornar', nome: 'Para retornar', det: n(d.retornar.length) + ' perdidas de ontem e hoje' }
+    ];
+    if (temUra) itens.push({ k: 'ura', nome: 'URA', det: naUra + ' no menu agora · ' + n(d.ura.total) + ' hoje' });
+    itens.forEach(function (i) { i.sel = i.k === vivoSec; });
+    $('#aba-vivo').innerHTML = '<div class="lay">' + menuLado('Ao vivo', itens, 'data-vivo-sec', faixaStatus(d)) + '<div class="lay-main">' + h + '</div></div>';
   }
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('[data-vivo-sec]') : null;
+    if (!b) return;
+    vivoSec = b.dataset.vivoSec; localStorage.setItem('painel-vivo-sec', vivoSec);
+    if (ultimoVivo) desenhaVivo(ultimoVivo);
+  });
 
   // ---------- aba Filas: lista de filas a esquerda, painel da fila no centro, alertas e atividade a direita
   var filaSel = localStorage.getItem('painel-fila-sel') || '';
@@ -764,7 +792,7 @@
     var alvo = f.dataset.alvo, st = estadoPeriodo[alvo], r = intervalo('hoje');
     f.innerHTML = [['hoje', 'Hoje'], ['ontem', 'Ontem'], ['7d', '7 dias'], ['mes', 'Este mês'], ['mesant', 'Mês passado']].map(function (o) {
       return '<button data-p="' + o[0] + '" aria-pressed="' + (o[0] === st.p) + '">' + o[1] + '</button>';
-    }).join('') + '<span class="mudo">ou</span><input type="date" class="de" value="' + r[0] + '" aria-label="De">' +
+    }).join('') + '<span class="mudo per-ou">ou escolha as datas</span><input type="date" class="de" value="' + r[0] + '" aria-label="De">' +
       '<input type="date" class="ate" value="' + r[1] + '" aria-label="Até"><button class="aplicar">Aplicar</button>' +
       '<span class="direita"><button class="csv">Exportar CSV</button></span>';
     $$('button[data-p]', f).forEach(function (b) {
@@ -969,6 +997,14 @@
 
   // ============================================================ usuarios (somente admin)
   var senhaMostrada = '', ultimosUsuarios = null, editandoFilas = null;
+  var usuSec = localStorage.getItem('painel-usu-sec') || 'lista';
+  document.addEventListener('click', function (e) {
+    var b = e.target.closest ? e.target.closest('[data-usu-sec]') : null;
+    if (!b) return;
+    usuSec = b.dataset.usuSec; localStorage.setItem('painel-usu-sec', usuSec);
+    $$('#aba-usuarios [data-usu-sec]').forEach(function (x) { var s = x === b; x.classList.toggle('sel', s); if (s) x.setAttribute('aria-current', 'true'); else x.removeAttribute('aria-current'); });
+    $$('#aba-usuarios .usu-sec').forEach(function (x) { x.hidden = x.dataset.usu !== usuSec; });
+  });
   function nomesFilas(u, mapa) {
     if (u.perfil === 'admin') return '<span class="mudo">todas (administrador)</span>';
     if (!u.filas) return 'Todas';
@@ -1011,8 +1047,7 @@
       '<fieldset class="campo-filas" id="novo-acesso"><legend>Acesso <span class="mudo">(o usuário só vê os dados das filas marcadas)</span></legend>' +
       '<div class="sub-rot">Telas</div>' + escolhaAbas(abas, Object.keys(abas), 'nova-aba') +
       '<div class="sub-rot">Permissões</div>' + escolhaAbas(d.extras || {}, [], 'nova-aba') +
-      '<div class="sub-rot">Filas</div>' + escolhaFilas(mapa, [], 'nova-fila') + '</fieldset></form><p class="msg" id="msg-novo" role="status"></p>' +
-      (senhaMostrada ? '<div class="senha-nova">' + senhaMostrada + '</div>' : '');
+      '<div class="sub-rot">Filas</div>' + escolhaFilas(mapa, [], 'nova-fila') + '</fieldset></form><p class="msg" id="msg-novo" role="status"></p>';
     var lista = tabela([
       { t: 'Nome', v: function (u) { return '<b>' + esc(u.nome) + '</b>' + (+u.id === +d.eu ? ' <span class="etiqueta">você</span>' : ''); } },
       { t: 'Login', v: function (u) { return esc(u.login); } },
@@ -1038,11 +1073,21 @@
             (+u.ativo ? 'Desativar' : 'Reativar') + '</button>') + '</div>';
       } }
     ], d.lista, 'Nenhum usuário.', function (u) { return +u.ativo ? '' : 'mudo'; });
-    $('#aba-usuarios').innerHTML = cartao('Novo usuário', form, { sub: 'sem senha digitada, o painel gera uma e mostra uma única vez' }) +
-      '<div class="secao">' + cartao('Usuários de acesso', '<p class="msg" id="msg-lista" role="status" style="padding:0 16px"></p>' + lista,
-        { semPad: true, sub: d.lista.length + ' cadastrados' }) + '</div>' +
-      '<div class="secao">' + cartao('Escutas de ligações', '<div class="rolagem" id="lista-escutas"><p class="vazio">Carregando…</p></div>',
-        { semPad: true, sub: 'auditoria: cada pedido de escuta, aceito ou recusado (últimos 300)' }) + '</div>';
+    var ativos = d.lista.filter(function (u) { return +u.ativo; }).length;
+    var bloco = function (k, html) { return '<div class="usu-sec" data-usu="' + k + '"' + (k === usuSec ? '' : ' hidden') + '>' + html + '</div>'; };
+    var itens = [
+      { k: 'lista', nome: 'Usuários de acesso', det: d.lista.length + ' cadastrados · ' + ativos + ' ativos' },
+      { k: 'novo', nome: 'Novo usuário', det: 'criar um acesso' },
+      { k: 'escutas', nome: 'Escutas de ligações', det: 'auditoria das escutas' }
+    ];
+    itens.forEach(function (i) { i.sel = i.k === usuSec; });
+    $('#aba-usuarios').innerHTML = '<div class="lay">' + menuLado('Usuários', itens, 'data-usu-sec') + '<div class="lay-main">' +
+      (senhaMostrada ? '<div class="senha-nova">' + senhaMostrada + '</div>' : '') +
+      bloco('lista', cartao('Usuários de acesso', '<p class="msg" id="msg-lista" role="status" style="padding:0 16px"></p>' + lista,
+        { semPad: true, sub: d.lista.length + ' cadastrados' })) +
+      bloco('novo', cartao('Novo usuário', form, { sub: 'sem senha digitada, o painel gera uma e mostra uma única vez' })) +
+      bloco('escutas', cartao('Escutas de ligações', '<div class="rolagem" id="lista-escutas"><p class="vazio">Carregando…</p></div>',
+        { semPad: true, sub: 'auditoria: cada pedido de escuta, aceito ou recusado (últimos 300)' })) + '</div></div>';
     api({ f: 'escutas' }).then(function (l) {
       $('#lista-escutas').innerHTML = tabela([
         { t: 'Quando', v: function (x) { return dataHora(x.ts); } },
@@ -1107,7 +1152,7 @@
   // ============================================================ peças usadas por analise.js
   window.Painel = {
     $: $, $$: $$, esc: esc, n: n, pct: pct, dur: dur, dataHora: dataHora, hora: hora, iso: iso, api: api, estado: estado,
-    cartao: cartao, tabela: tabela, lk: lk, detAttr: detAttr, tileDet: tileDet, tileEstatico: tileEstatico,
+    cartao: cartao, tabela: tabela, lk: lk, menuLado: menuLado, detAttr: detAttr, tileDet: tileDet, tileEstatico: tileEstatico,
     grafEmpilhado: grafEmpilhado, barrasH: barrasH, intervalo: intervalo, abreDetalhe: abreDetalhe,
     DESFECHO: DESFECHO, GRUPO: GRUPO, RESTRITO: RESTRITO
   };

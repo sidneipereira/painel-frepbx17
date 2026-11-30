@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## 1.8.0 — 2026-11-30
+
+**Menu lateral em todas as telas**, no mesmo visual da lista de filas da aba Filas:
+
+- **Ao vivo**: Visão geral, Chamadas ativas, Filas, Para retornar e URA, cada item com um resumo (a fila com espera
+  acima do limite fica destacada); o horário da última coleta vai para o rodapé do menu. A visão geral passa a
+  ter duas colunas até 1800 px.
+- **Entrantes** e **Saídas**: o período (Hoje, Ontem, 7 dias, Este mês, Mês passado, datas, Aplicar) e o CSV no menu.
+- **Análise**: os modos no menu, com uma descrição de cada um; os filtros ficam acima do conteúdo.
+- **Usuários**: Usuários de acesso, Novo usuário e Escutas de ligações.
+
 ## 1.7.0 — 2026-11-30
 
 - **Registro da fila** passa a se chamar **Detalhamento das filas** e ganha a opção **Ver: por atendente**: uma tabela

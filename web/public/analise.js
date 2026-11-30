@@ -12,6 +12,8 @@
   var ORDEM_DS = [2, 3, 4, 5, 6, 7, 1];                                        // segunda primeiro
   var FAIXAS = ['', 'até 15s', '16 a 30s', '31 a 60s', '1 a 2 min', '2 a 5 min', 'mais de 5 min'];
   var MODOS = [['comp', 'Comparar períodos'], ['fila', 'Fila'], ['registro', 'Detalhamento das filas'], ['ligacoes', 'Detalhamento das ligações'], ['tronco', 'Troncos']];
+  var DESC_MODO = { comp: 'dois períodos lado a lado', fila: 'indicadores, mapa de calor e atendentes', registro: 'cada passagem ou por atendente',
+                    ligacoes: 'cada ligação, com as transferências', tronco: 'volume, falhas e simultâneas' };
   var PRESETS = [
     ['dia', 'Hoje × ontem'], ['dia_sem', 'Hoje × mesmo dia da semana passada'], ['ontem', 'Ontem × anteontem'],
     ['ontem_sem', 'Ontem × mesmo dia da semana anterior'], ['semana', 'Esta semana × semana passada'],
@@ -216,9 +218,8 @@
   function monta() {
     var modos = MODOS.filter(function (m) { return m[0] !== 'tronco' || !OP.restrito; });
     if (!modos.some(function (m) { return m[0] === modo; })) modo = 'comp';
-    var h = '<div class="an-modos" role="group" aria-label="Tipo de análise">' + modos.map(function (m) {
-      return '<button type="button" data-an-modo="' + m[0] + '" aria-pressed="' + (m[0] === modo) + '">' + m[1] + '</button>';
-    }).join('') + '</div>';
+    var menu = P.menuLado('Análise', modos.map(function (m) { return { k: m[0], nome: m[1], det: DESC_MODO[m[0]], sel: m[0] === modo }; }), 'data-an-modo');
+    var h = '';
     if (modo === 'comp') {
       var c = st.comp;
       h += '<div class="filtros an-filtros"><label>Comparar <select id="an-preset">' + PRESETS.map(function (p) {
@@ -250,7 +251,7 @@
     } else {
       h += '<div class="filtros an-filtros">' + selTroncos('an-tronco', st.tronco.tronco) + botoesPeriodo(st.tronco.p) + '</div>';
     }
-    sec.innerHTML = h + '<div id="an-corpo"></div>';
+    sec.innerHTML = '<div class="lay">' + menu + '<div class="lay-main">' + h + '<div id="an-corpo"></div></div></div>';
     montado = modo;
     if (modo === 'comp') {
       var x = presetComp(c.p === 'custom' ? 'dia' : c.p, OP.hoje);
