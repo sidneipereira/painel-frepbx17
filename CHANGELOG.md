@@ -1,5 +1,14 @@
 # Histórico de versões
 
+## 1.9.0 — 2026-11-30
+
+- **Análise · Detalhamento das ligações**: o filtro **Fila** foi trocado por **Tronco**, e a lista passa a mostrar as
+  ligações **efetuadas** junto com as recebidas (novo filtro **Sentido**: recebidas e efetuadas, recebidas,
+  efetuadas). A efetuada mostra o ramal que ligou, o número e o tipo, o tronco, as tentativas quando passou por mais
+  de um, o resultado (completada ou o motivo) e o tempo chamando e falando. Novos indicadores: Efetuadas,
+  Completadas e Não completadas. No filtro por tronco, a efetuada entra se o tronco foi o usado ou um dos tentados.
+  O CSV ganhou a coluna `sentido`.
+
 ## 1.8.0 — 2026-11-30
 
 **Menu lateral em todas as telas**, no mesmo visual da lista de filas da aba Filas:

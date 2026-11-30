@@ -13,7 +13,7 @@
   var FAIXAS = ['', 'até 15s', '16 a 30s', '31 a 60s', '1 a 2 min', '2 a 5 min', 'mais de 5 min'];
   var MODOS = [['comp', 'Comparar períodos'], ['fila', 'Fila'], ['registro', 'Detalhamento das filas'], ['ligacoes', 'Detalhamento das ligações'], ['tronco', 'Troncos']];
   var DESC_MODO = { comp: 'dois períodos lado a lado', fila: 'indicadores, mapa de calor e atendentes', registro: 'cada passagem ou por atendente',
-                    ligacoes: 'cada ligação, com as transferências', tronco: 'volume, falhas e simultâneas' };
+                    ligacoes: 'recebidas e efetuadas, uma a uma', tronco: 'volume, falhas e simultâneas' };
   var PRESETS = [
     ['dia', 'Hoje × ontem'], ['dia_sem', 'Hoje × mesmo dia da semana passada'], ['ontem', 'Ontem × anteontem'],
     ['ontem_sem', 'Ontem × mesmo dia da semana anterior'], ['semana', 'Esta semana × semana passada'],
@@ -28,7 +28,7 @@
     comp: { p: 'dia', fila: '', tronco: '', media: false, corte: true },
     fila: { p: '7d', fila: '' },
     registro: { p: 'hoje', fila: '', atendente: '', evento: '', ver: 'passagens' },
-    ligacoes: { p: 'hoje', fila: '', desfecho: '', ramal: '', numero: '' },
+    ligacoes: { p: 'hoje', tronco: '', sentido: '', desfecho: '', ramal: '', numero: '' },
     tronco: { p: '7d', tronco: '' }
   };
 
@@ -241,8 +241,11 @@
         '<label id="an-reg-ev-l"' + (RG.ver === 'atend' ? ' hidden' : '') + '>Evento <select id="an-reg-ev"><option value="">Todos</option></select></label>' + botoesPeriodo(RG.p) + '</div>';
     } else if (modo === 'ligacoes') {
       var L = st.ligacoes;
-      h += '<div class="filtros an-filtros">' + selFilas('an-fila', L.fila) +
-        '<label>Ligações <select id="an-lig-desf">' + [['', 'Todas'], ['ATENDIDA', 'Atendidas'], ['TRANSF', 'Transferidas'], ['NAO', 'Não atendidas']].map(function (o) {
+      h += '<div class="filtros an-filtros">' + selTroncos('an-tronco', L.tronco) +
+        '<label>Sentido <select id="an-lig-sent">' + [['', 'Recebidas e efetuadas'], ['E', 'Recebidas'], ['S', 'Efetuadas']].map(function (o) {
+          return '<option value="' + o[0] + '"' + (o[0] === L.sentido ? ' selected' : '') + '>' + o[1] + '</option>';
+        }).join('') + '</select></label>' +
+        '<label>Ligações <select id="an-lig-desf">' + [['', 'Todas'], ['ATENDIDA', 'Atendidas / completadas'], ['TRANSF', 'Transferidas'], ['NAO', 'Não atendidas / não completadas']].map(function (o) {
           return '<option value="' + o[0] + '"' + (o[0] === L.desfecho ? ' selected' : '') + '>' + o[1] + '</option>';
         }).join('') + '</select></label>' +
         '<label>Ramal <select id="an-lig-ramal"><option value="">Todos</option></select></label>' +
@@ -280,7 +283,7 @@
       prm = { f: 'analise_' + modo, de: s.faixa[0], ate: s.faixa[1] };
       if (modo === 'fila') prm.fila = s.fila;
       else if (modo === 'registro') { prm.fila = s.fila; prm.atendente = s.atendente; prm.evento = s.ver === 'atend' ? '' : s.evento; }
-      else if (modo === 'ligacoes') { prm.fila = s.fila; prm.desfecho = s.desfecho; prm.ramal = s.ramal; prm.numero = s.numero; }
+      else if (modo === 'ligacoes') { prm.tronco = s.tronco; prm.sentido = s.sentido; prm.desfecho = s.desfecho; prm.ramal = s.ramal; prm.numero = s.numero; }
       else prm.tronco = s.tronco;
     }
     P.api(prm).then(function (d) {
@@ -719,41 +722,62 @@
     if (sel) sel.innerHTML = '<option value="">Todos (' + d.ramais.length + ')</option>' + d.ramais.map(function (x) {
       return '<option value="' + esc(x.ramal) + '"' + (x.ramal === d.ramal ? ' selected' : '') + '>' + esc(x.nome ? x.nome + ' · ' + x.ramal : x.ramal) + '</option>';
     }).join('');
-    var nome = d.fila ? (OP.filas[d.fila] || d.fila) : (OP.restrito ? 'Todas as minhas filas' : 'Todas as ligações recebidas');
+    L.sentido = d.sentido;
+    var nome = (d.sentido === 'E' ? 'Ligações recebidas' : d.sentido === 'S' ? 'Ligações efetuadas' : 'Ligações recebidas e efetuadas') +
+      (d.tronco ? ' · tronco ' + d.tronco : OP.restrito ? '' : ' · todos os troncos');
     var h = '<div class="an-periodos"><span><b>' + esc(nome) + '</b></span><span>' + esc(rotPer(d.de, d.ate)) + '</span>' +
       (d.ramal ? '<span>passaram pelo ramal <b>' + esc(d.ramal) + '</b></span>' : '') + (d.numero ? '<span>número com <b>' + esc(d.numero) + '</b></span>' : '') +
       (d.ate === OP.hoje ? '<span class="mudo">atualiza sozinho a cada minuto</span>' : '') + '</div>' + avisoHistorico([['o período', d.de]]);
-    var T = function (rot, val, det, f, cls) {
-      return f !== null && val !== '0' ? '<button class="tile' + (cls ? ' ' + cls : '') + '" data-an-lig-desf="' + f + '"><span class="rot">' + esc(rot) + '</span><span class="val">' + val +
+    // tile clicavel: filtra a lista pelo sentido (E/S) e pelo resultado
+    var T = function (rot, val, det, sent, f, cls) {
+      return f !== null && val !== '0' ? '<button class="tile' + (cls ? ' ' + cls : '') + '" data-an-lig-desf="' + f + '" data-an-lig-sent="' + sent + '"><span class="rot">' + esc(rot) + '</span><span class="val">' + val +
         '</span><span class="det">' + (det || '&nbsp;') + '</span><span class="ver">Ver na lista ›</span></button>' : P.tileEstatico(rot, val, det, cls);
     };
-    h += '<div class="tiles">' +
-      T('Recebidas', n(c.total), d.dias > 1 ? fmtN(c.total / d.dias) + ' por dia em média' : 'no dia', '') +
-      T('Atendidas', n(c.atendidas), fmtP(taxa(c.atendidas, c.total)) + ' das recebidas', 'ATENDIDA') +
-      T('Transferidas', n(c.transferidas), fmtP(taxa(c.transferidas, c.atendidas)) + ' das atendidas', 'TRANSF') +
-      T('Não atendidas', n(c.nao_atendidas), 'abandono, URA, fora do horário…', 'NAO', c.nao_atendidas ? 'ruim' : '') +
-      T('Espera média', c.espera_media == null ? '—' : dur(c.espera_media), 'na fila, até atender', null) +
-      T('Conversa média', c.conversa_media == null ? '—' : dur(c.conversa_media), 'com o primeiro atendente', null) + '</div>';
+    var porDia = function (x) { return d.dias > 1 ? fmtN(x / d.dias) + ' por dia em média' : 'no dia'; };
+    h += '<div class="tiles">';
+    if (d.sentido !== 'S') h +=
+      T('Recebidas', n(c.recebidas), porDia(c.recebidas), 'E', '') +
+      T('Atendidas', n(c.atendidas), fmtP(taxa(c.atendidas, c.recebidas)) + ' das recebidas', 'E', 'ATENDIDA') +
+      T('Transferidas', n(c.transferidas), fmtP(taxa(c.transferidas, c.atendidas)) + ' das atendidas', 'E', 'TRANSF') +
+      T('Não atendidas', n(c.nao_atendidas), 'abandono, URA, fora do horário…', 'E', 'NAO', c.nao_atendidas ? 'ruim' : '') +
+      T('Espera média', c.espera_media == null ? '—' : dur(c.espera_media), 'na fila, até atender', '', null);
+    if (d.sentido !== 'E') h +=
+      T('Efetuadas', n(c.efetuadas), porDia(c.efetuadas), 'S', '') +
+      T('Completadas', n(c.completadas), fmtP(taxa(c.completadas, c.efetuadas)) + ' das efetuadas', 'S', 'ATENDIDA') +
+      T('Não completadas', n(c.nao_completadas), 'sem rota, ocupado, não atendeu…', 'S', 'NAO', c.nao_completadas ? 'ruim' : '');
+    h += T('Conversa média', d.sentido === 'S' ? (c.falou_media_s == null ? '—' : dur(c.falou_media_s)) : c.conversa_media == null ? '—' : dur(c.conversa_media),
+      d.sentido === 'S' ? 'nas completadas' : 'recebidas, com o primeiro atendente', '', null) + '</div>';
     var D_ = P.DESFECHO;
     var cols = [];
     if (multi) cols.push({ t: 'Data', v: function (r) { return '<span class="mudo">' + esc(br(r.inicio.substr(0, 10))) + '</span>'; } });
+    var S = function (r) { return r.sentido === 'S'; };
     cols.push(
       { t: 'Hora', v: function (r) { return esc(r.inicio.substr(11, 8)); } },
-      { t: 'Cliente', v: function (r) { return esc(r.origem) + (r.did ? '<br><small class="mudo">' + esc(r.did) + '</small>' : ''); } },
-      { t: 'Caminho', v: caminho },
+      { t: 'Sentido', v: function (r) { return S(r) ? '<span class="lig-sent s">↑ Efetuada</span>' : '<span class="lig-sent e">↓ Recebida</span>'; } },
+      { t: 'Número', v: function (r) { return esc(r.origem) + (r.did ? '<br><small class="mudo">' + esc(r.did) + '</small>' : '') + (r.tipo ? '<br><small class="mudo">' + esc(r.tipo) + '</small>' : ''); } });
+    if (!OP.restrito) cols.push({ t: 'Tronco', v: function (r) { return r.tronco ? '<span style="white-space:nowrap">' + esc(r.tronco) + '</span>' : '<span class="mudo">—</span>'; } });
+    cols.push(
+      { t: 'Caminho', v: function (r) {
+          if (!S(r)) return caminho(r);
+          return r.tentativas && r.tentativas.indexOf('>') >= 0 ? '<small class="mudo">' + esc(r.tentativas) + '</small>' : '<span class="mudo">—</span>'; } },
       { t: 'Resultado', v: function (r) {
+          if (S(r)) return r.desfecho === 'COMPLETADA' ? P.estado('ok', 'Completada') :
+            P.estado('critico', 'Não completada') + (r.detalhe ? '<br><small class="mudo">' + esc(r.detalhe) + (r.sip ? ' · ' + esc(r.sip) : '') + '</small>' : '');
           var at = r.desfecho === 'ATENDIDA';
           return P.estado(at ? (r.transferida ? 'azul' : 'ok') : 'critico', at ? (r.transferida ? 'Atendida e transferida' : 'Atendida') : (D_[r.desfecho] || r.desfecho)) +
             (!at && r.detalhe ? '<br><small class="mudo">' + esc(r.detalhe) + '</small>' : '') +
             (!at && r.retorno ? '<br><small class="mudo">retornada ' + esc(r.retorno.substr(8, 2) + '/' + r.retorno.substr(5, 2) + ' ' + r.retorno.substr(11, 5)) + '</small>' : ''); } },
-      { t: 'Espera', n: 1, v: function (r) { return r.fila ? dur(r.espera) : '<span class="mudo">—</span>'; } },
-      { t: 'Atendeu', v: function (r) { var a = r.passos[0]; return a && a.t === 'at' ? quem(a.nome || r.atendente, a.ramal) : (r.atendente ? esc(r.atendente) : ''); } },
+      { t: 'Espera', n: 1, v: function (r) { return r.fila || S(r) ? dur(r.espera) : '<span class="mudo">—</span>'; } },
+      { t: 'Ramal', v: function (r) {
+          if (S(r)) return quem(r.nome, r.ramal);
+          var a = r.passos[0]; return a && a.t === 'at' ? quem(a.nome || r.atendente, a.ramal) : (r.atendente ? esc(r.atendente) : ''); } },
       { t: 'Falou', n: 1, v: function (r) { return r.conversa == null ? '<span class="mudo">—</span>' : dur(r.conversa); } },
       { t: 'Transferida para', v: depois },
       { t: 'Total', n: 1, v: function (r) { return '<span class="mudo">' + dur(r.duracao) + '</span>'; } });
     var subt = d.total > d.lista.length ? 'mostrando as ' + n(d.lista.length) + ' mais recentes de ' + n(d.total) + '; reduza o período para ver o resto' : n(d.total) + ' ligações, da mais nova para a mais antiga';
     h += '<div class="secao">' + cartao('Ligações, uma a uma', '<div class="rolagem" style="max-height:680px">' +
-      tabela(cols, d.lista, 'Nenhuma ligação para este filtro.') + '</div>',
+      tabela(cols, d.lista, 'Nenhuma ligação para este filtro.') + '</div>' +
+      '<p class="mudo an-nota">Espera: na recebida, o tempo na fila até atender; na efetuada, o tempo chamando até o destino atender (ou até desistir). Ramal: quem atendeu a recebida ou quem fez a efetuada.</p>',
       { semPad: true, sub: subt + ' · <button type="button" class="link" data-an-lig-csv>exportar CSV</button>' }) + '</div>';
     return h;
   }
@@ -765,14 +789,19 @@
         return x.t === 'at' ? (x.nome ? x.nome + ' ' : '') + '(' + x.ramal + ') falou ' + x.conv + 's' : x.t === 'xf' ? 'transferiu para ' + (x.tipo === 'fila' ? 'a fila ' : '') + (x.nome || x.para) + (x.nome && x.tipo !== 'fila' ? ' (' + x.para + ')' : '') : 'não atendeu';
       }).join(' > ');
     };
-    var l = [['data', 'hora', 'cliente', 'did', 'tronco', 'filas', 'resultado', 'detalhe', 'espera_s', 'atendente', 'ramal', 'falou_s', 'transferida_para', 'trilha', 'duracao_total_s'].join(';')];
+    var l = [['data', 'hora', 'sentido', 'numero', 'did', 'tronco', 'filas', 'resultado', 'detalhe', 'espera_s', 'atendente', 'ramal', 'falou_s', 'transferida_para', 'trilha', 'duracao_total_s'].join(';')];
     d.lista.slice().reverse().forEach(function (r) {
-      l.push([r.inicio.substr(0, 10), r.inicio.substr(11, 8), r.origem, r.did, r.tronco, r.filas.map(function (f) { return f.nome + (f.ev ? ' (' + f.ev + ')' : ''); }).join(' > '),
+      if (r.sentido === 'S') {
+        l.push([r.inicio.substr(0, 10), r.inicio.substr(11, 8), 'efetuada', r.origem, '', r.tronco, '', r.desfecho === 'COMPLETADA' ? 'Completada' : 'Não completada',
+          r.detalhe, r.espera, r.nome, r.ramal, r.conversa, '', r.tentativas, r.duracao].map(c).join(';'));
+        return;
+      }
+      l.push([r.inicio.substr(0, 10), r.inicio.substr(11, 8), 'recebida', r.origem, r.did, r.tronco, r.filas.map(function (f) { return f.nome + (f.ev ? ' (' + f.ev + ')' : ''); }).join(' > '),
         P.DESFECHO[r.desfecho] || r.desfecho, r.detalhe, r.fila ? r.espera : '', r.atendente, r.ramal, r.conversa, r.transferida, txt(r), r.duracao].map(c).join(';'));
     });
     var a = document.createElement('a');
     a.href = URL.createObjectURL(new Blob(['﻿' + l.join('\r\n')], { type: 'text/csv;charset=utf-8' }));
-    a.download = 'ligacoes-' + (d.fila || 'todas') + '-' + d.de + (d.ate !== d.de ? '-a-' + d.ate : '') + '.csv';
+    a.download = 'ligacoes-' + (d.sentido === 'E' ? 'recebidas-' : d.sentido === 'S' ? 'efetuadas-' : '') + (d.tronco || 'todos') + '-' + d.de + (d.ate !== d.de ? '-a-' + d.ate : '') + '.csv';
     document.body.appendChild(a); a.click(); a.remove();
   }
   // periodo que inclui hoje: recarrega a cada minuto enquanto a tela estiver aberta
@@ -808,7 +837,12 @@
     if (e.target.closest('[data-an-reg-csv]')) { csvRegistro(); return; }
     if (e.target.closest('[data-an-lig-csv]')) { csvLigacoes(); return; }
     b = e.target.closest('[data-an-lig-desf]');
-    if (b) { st.ligacoes.desfecho = b.dataset.anLigDesf; var sd = $('#an-lig-desf'); if (sd) sd.value = st.ligacoes.desfecho; carrega(); return; }
+    if (b) {
+      st.ligacoes.desfecho = b.dataset.anLigDesf; st.ligacoes.sentido = b.dataset.anLigSent || '';
+      var sd = $('#an-lig-desf'); if (sd) sd.value = st.ligacoes.desfecho;
+      var ss = $('#an-lig-sent'); if (ss) ss.value = st.ligacoes.sentido;
+      carrega(); return;
+    }
     b = e.target.closest('[data-an-ir-fila]');
     if (b) { st.fila.fila = b.dataset.anIrFila; modo = 'fila'; localStorage.setItem('painel-analise-modo', modo); monta(); carrega(); return; }
     b = e.target.closest('[data-an-ir-tronco]');
@@ -822,6 +856,7 @@
     else if (t.id === 'an-reg-ev') { st.registro.evento = t.value; carrega(); }
     else if (t.id === 'an-reg-ver') { st.registro.ver = t.value; $('#an-reg-ev-l').hidden = t.value === 'atend'; carrega(); }
     else if (t.id === 'an-lig-desf') { st.ligacoes.desfecho = t.value; carrega(); }
+    else if (t.id === 'an-lig-sent') { st.ligacoes.sentido = t.value; carrega(); }
     else if (t.id === 'an-lig-ramal') { st.ligacoes.ramal = t.value; carrega(); }
     else if (t.id === 'an-lig-num') { st.ligacoes.numero = t.value.replace(/\D/g, ''); carrega(); }
     else if (t.id === 'an-tronco') { st[modo].tronco = t.value; carrega(); }
