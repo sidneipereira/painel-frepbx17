@@ -1,0 +1,25 @@
+name: verificar
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  sintaxe:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: PHP (php -l)
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq php-cli >/dev/null
+          for f in cli/*.php web/lib/*.php web/public/*.php; do php -l "$f"; done
+
+      - name: Python (compilação)
+        run: python3 -m py_compile coletor/coletor.py
+
+      - name: JavaScript (node --check)
+        run: node --check web/public/app.js
+
+      - name: Shell (shellcheck)
+        run: shellcheck -S warning instalar.sh desinstalar.sh

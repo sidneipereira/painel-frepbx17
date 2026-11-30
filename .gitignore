@@ -1,0 +1,18 @@
+# configuração real (tem senhas): só os .example vão para o repositório
+config/*.ini
+!config/*.ini.example
+*.local.ini
+
+# estado do coletor e logs
+estado/
+*.log
+*.lock
+
+# sistema / editor
+.DS_Store
+Thumbs.db
+.idea/
+.vscode/
+*.swp
+__pycache__/
+*.pyc

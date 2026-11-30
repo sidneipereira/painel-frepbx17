@@ -1,0 +1,9 @@
+# os scripts rodam no Linux: sempre LF, mesmo quando o clone é feito no Windows
+* text=auto eol=lf
+*.sh  text eol=lf
+*.py  text eol=lf
+*.php text eol=lf
+*.sql text eol=lf
+*.ini* text eol=lf
+*.png binary
+*.jpg binary

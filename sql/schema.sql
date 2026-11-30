@@ -1,0 +1,101 @@
+-- Banco do painel de telefonia (MariaDB 10.11). Separado dos bancos do FreePBX.
+CREATE TABLE IF NOT EXISTS saida (
+  callid        VARCHAR(40)  NOT NULL PRIMARY KEY,
+  inicio        DATETIME     NOT NULL,
+  fim           DATETIME     NULL,
+  ramal         VARCHAR(32)  NOT NULL DEFAULT '',
+  nome          VARCHAR(80)  NOT NULL DEFAULT '',
+  numero        VARCHAR(40)  NOT NULL DEFAULT '',
+  num_norm      VARCHAR(20)  NOT NULL DEFAULT '',
+  num8          VARCHAR(8)   NOT NULL DEFAULT '',
+  tipo          VARCHAR(24)  NOT NULL DEFAULT '',
+  tronco        VARCHAR(32)  NOT NULL DEFAULT '',
+  tentativas    VARCHAR(255) NOT NULL DEFAULT '',
+  resultado     VARCHAR(16)  NOT NULL,
+  grupo         VARCHAR(12)  NOT NULL DEFAULT '',
+  motivo        VARCHAR(80)  NOT NULL DEFAULT '',
+  causa         SMALLINT     NULL,
+  sip           VARCHAR(64)  NOT NULL DEFAULT '',
+  falha_tronco  VARCHAR(120) NOT NULL DEFAULT '',
+  espera        INT          NOT NULL DEFAULT 0,
+  duracao       INT          NOT NULL DEFAULT 0,
+  KEY ix_inicio (inicio),
+  KEY ix_num8 (num8),
+  KEY ix_ramal (ramal, inicio)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+CREATE TABLE IF NOT EXISTS saida_tentativa (
+  callid   VARCHAR(40) NOT NULL,
+  seq      TINYINT     NOT NULL,
+  inicio   DATETIME    NOT NULL,
+  tronco   VARCHAR(32) NOT NULL DEFAULT '',
+  enviado  VARCHAR(40) NOT NULL DEFAULT '',
+  status   VARCHAR(16) NOT NULL DEFAULT '',
+  causa    SMALLINT    NULL,
+  sip      VARCHAR(64) NOT NULL DEFAULT '',
+  PRIMARY KEY (callid, seq),
+  KEY ix_inicio (inicio)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+CREATE TABLE IF NOT EXISTS fila_evento (
+  id      BIGINT      NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  ts      DATETIME    NOT NULL,
+  callid  VARCHAR(150) NOT NULL,
+  fila    VARCHAR(16) NOT NULL DEFAULT '',
+  agente  VARCHAR(80) NOT NULL DEFAULT '',
+  evento  VARCHAR(20) NOT NULL,
+  d1      VARCHAR(40) NOT NULL DEFAULT '',
+  d2      VARCHAR(40) NOT NULL DEFAULT '',
+  d3      VARCHAR(40) NOT NULL DEFAULT '',
+  UNIQUE KEY ux_ev (callid, evento, ts, agente),
+  KEY ix_ts (ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+CREATE TABLE IF NOT EXISTS entrada (
+  uniqueid            VARCHAR(150) NOT NULL PRIMARY KEY,
+  inicio              DATETIME    NOT NULL,
+  tronco              VARCHAR(32) NOT NULL DEFAULT '',
+  linha               VARCHAR(50) NOT NULL DEFAULT '',
+  origem              VARCHAR(40) NOT NULL DEFAULT '',
+  num8                VARCHAR(8)  NOT NULL DEFAULT '',
+  desfecho            VARCHAR(16) NOT NULL,
+  detalhe             VARCHAR(80) NOT NULL DEFAULT '',
+  fila                VARCHAR(16) NOT NULL DEFAULT '',
+  fila_nome           VARCHAR(40) NOT NULL DEFAULT '',
+  atendente           VARCHAR(80) NOT NULL DEFAULT '',
+  espera              INT         NOT NULL DEFAULT 0,
+  duracao             INT         NOT NULL DEFAULT 0,
+  conversa            INT         NOT NULL DEFAULT 0,
+  tentativa_em        DATETIME    NULL,
+  retorno_em          DATETIME    NULL,
+  atendido_depois_em  DATETIME    NULL,
+  KEY ix_inicio (inicio),
+  KEY ix_num8 (num8),
+  KEY ix_desf (desfecho, inicio)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+CREATE TABLE IF NOT EXISTS usuarios (
+  id             INT         NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  login          VARCHAR(40) NOT NULL UNIQUE,
+  nome           VARCHAR(80) NOT NULL DEFAULT '',
+  perfil         VARCHAR(12) NOT NULL DEFAULT 'usuario',
+  filas          VARCHAR(255) NOT NULL DEFAULT '',
+  abas           VARCHAR(64)  NOT NULL DEFAULT 'vivo,filas,entrada,saida',
+  hash           VARCHAR(100) NOT NULL,
+  ativo          TINYINT     NOT NULL DEFAULT 1,
+  criado         DATETIME    NOT NULL,
+  ultimo_acesso  DATETIME    NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+CREATE TABLE IF NOT EXISTS login_falha (
+  id  BIGINT      NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  ip  VARCHAR(45) NOT NULL,
+  ts  DATETIME    NOT NULL,
+  KEY ix_ip (ip, ts)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+CREATE TABLE IF NOT EXISTS coletor_status (
+  k           VARCHAR(40)  NOT NULL PRIMARY KEY,
+  v           TEXT         NOT NULL,
+  atualizado  DATETIME     NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;

@@ -1,0 +1,22 @@
+; /etc/painel-telefonia/painel.ini  (root:asterisk, 640) - lido pela interface web
+; Criado pelo instalar.sh com senhas aleatórias. Este arquivo é só referência.
+
+; usuário do MariaDB só de leitura (mais INSERT/UPDATE em usuarios e login_falha)
+db_usuario=painel_web
+db_senha=TROQUE
+
+; usuário do AMI criado em /etc/asterisk/manager_custom.conf, aceito só de 127.0.0.1
+ami_usuario=painel
+ami_senha=TROQUE
+ami_porta=5038
+
+; fuso horário das datas mostradas
+fuso="America/Sao_Paulo"
+
+; Listas abaixo: só valem enquanto o coletor ainda não gravou a lista lida do FreePBX.
+troncos=""
+troncos_status=""
+; troncos que não devem aparecer na faixa de estado da aba "Ao vivo"
+troncos_status_ocultar=""
+; mesmos números de origens_ignorar do coletor.ini
+origens_ignorar=""

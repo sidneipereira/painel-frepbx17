@@ -1,0 +1,585 @@
+# -*- coding: utf-8 -*-
+"""
+Coletor do painel de telefonia (FreePBX 17 / Asterisk 22 com PJSIP, Python 3).
+
+Roda pelo cron a cada minuto. Le, de forma incremental:
+  - /var/log/asterisk/full       -> chamadas de SAIDA (tentativa por tronco, DIALSTATUS, HANGUPCAUSE, motivo da falha)
+  - /var/log/asterisk/queue_log  -> eventos de fila
+  - asteriskcdrdb.cdr            -> chamadas ENTRANTES (classificadas com os eventos de fila)
+e grava no banco `painel`. Nao altera nada do FreePBX.
+"""
+import os, re, sys, json, glob, time, fcntl, datetime, argparse, configparser
+import MySQLdb
+
+BASE = os.path.dirname(os.path.abspath(__file__))
+# as opcoes existem para testar o coletor fora da producao (outro banco, outra pasta de logs)
+_ap = argparse.ArgumentParser()
+_ap.add_argument('--conf', default='/etc/painel-telefonia/coletor.ini')
+_ap.add_argument('--estado', default=os.path.join(BASE, 'estado'))
+_ap.add_argument('--logdir', default='/var/log/asterisk')
+_ap.add_argument('--banco', default='painel')
+ARGS = _ap.parse_args()
+CONF = ARGS.conf
+STATE_DIR = ARGS.estado
+STATE = os.path.join(STATE_DIR, 'estado.json')
+LOCK = os.path.join(STATE_DIR, 'coletor.lock')
+LOGDIR = ARGS.logdir
+
+cfg = configparser.RawConfigParser()
+cfg.read(CONF)
+def C(k, d=''):
+    try:
+        return cfg.get('coletor', k)
+    except Exception:
+        return d
+
+DDD_LOCAL = C('ddd_local', '11')
+INICIO_HIST = C('inicio_historico', '2000-01-01')
+TRONCOS = [t.strip() for t in C('troncos', '').split(',') if t.strip()]
+ORIGENS_IGNORAR = set(o.strip() for o in C('origens_ignorar', '').split(',') if o.strip())
+
+# ---------------------------------------------------------------- motivos
+CAUSAS = {
+    1:   (u'Número inexistente', 'numero'),
+    3:   (u'Sem rota para o destino', 'numero'),
+    17:  (u'Ocupado', 'destino'),
+    18:  (u'Destino não respondeu', 'destino'),
+    19:  (u'Não atende / desligado / fora de área', 'destino'),
+    20:  (u'Tronco fora do ar', 'rede'),
+    21:  (u'Chamada recusada', 'destino'),
+    22:  (u'Número mudou', 'numero'),
+    27:  (u'Destino fora de serviço', 'destino'),
+    28:  (u'Número em formato inválido', 'numero'),
+    31:  (u'Falha não especificada', 'rede'),
+    34:  (u'Operadora sem circuito (503)', 'rede'),
+    38:  (u'Falha na rede da operadora (500)', 'rede'),
+    41:  (u'Falha temporária da operadora', 'rede'),
+    42:  (u'Congestionamento na operadora', 'rede'),
+    58:  (u'Gateway GSM recusou a chamada', 'rede'),
+    102: (u'Tempo esgotado na operadora (504)', 'rede'),
+}
+STATUS_FALLBACK = {
+    'BUSY': (u'Ocupado', 'destino'),
+    'NOANSWER': (u'Não atendeu', 'destino'),
+    'CONGESTION': (u'Congestionamento', 'rede'),
+    'CHANUNAVAIL': (u'Canal indisponível', 'rede'),
+}
+
+def motivo_de(status, causa):
+    if status == 'NOANSWER':
+        return STATUS_FALLBACK['NOANSWER']
+    if causa in CAUSAS:
+        return CAUSAS[causa]
+    if status in STATUS_FALLBACK:
+        m, g = STATUS_FALLBACK[status]
+        return (u'%s (causa %s)' % (m, causa), g)
+    return (u'Falha (causa %s)' % causa, 'rede')
+
+# ---------------------------------------------------------------- numeros
+def digitos(s):
+    return re.sub(r'\D', '', s or '')
+
+def normaliza(num):
+    """Devolve DDD+numero (10/11 digitos) quando possivel."""
+    d = digitos(num)
+    if d.startswith('55') and len(d) in (12, 13):
+        d = d[2:]
+    if d.startswith('0'):
+        if len(d) in (13, 14):        # 0 + operadora + DDD + numero
+            d = d[3:]
+        elif len(d) in (11, 12):      # 0 + DDD + numero
+            d = d[1:]
+        elif len(d) in (9, 10):       # 0 + numero local
+            d = d[1:]
+    if len(d) in (8, 9):
+        d = DDD_LOCAL + d
+    return d
+
+def tipo_de(norm, discado):
+    d = digitos(discado)
+    if len(d) <= 4 or d.startswith('0800') or d.startswith('0300'):
+        return u'Especial'
+    if len(norm) not in (10, 11):
+        return u'Outro'
+    local = norm[:2] == DDD_LOCAL
+    movel = len(norm) == 11 and norm[2] == '9'
+    return (u'Local' if local else u'Interurbano') + (u' móvel' if movel else u' fixo')
+
+# ---------------------------------------------------------------- estado
+def carrega_estado():
+    try:
+        with open(STATE) as f:
+            return json.load(f)
+    except Exception:
+        return {}
+
+def salva_estado(st):
+    tmp = STATE + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(st, f)
+    os.rename(tmp, STATE)
+
+# ---------------------------------------------------------------- log full (saidas)
+re_line = re.compile(r'^\[(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\] \w+\[\d+\]\[(C-[0-9a-f]+)\] (\S+?):\s+(.*)$')
+re_macro = re.compile(r'Executing \[([^@\]]+)@(from-internal|from-internal-xfer):1\] Gosub\("([^"]+)", "macro-user-callerid')
+# o Dial do tronco: PJSIP/<numero enviado>@<tronco>
+re_dial = re.compile(r'@(?:trunk-dial-with-exten|macro-dialout-trunk):\d+\] Dial\("[^"]+", "PJSIP/([^@,"]+)@([^,"]+)')
+re_fail = re.compile(r'Dial failed for some reason with DIALSTATUS = (\w+) and HANGUPCAUSE = (\d+)')
+re_ans = re.compile(r'^(?:\s*-- )?PJSIP/(.+?)-[0-9a-f]+ answered ')
+re_prog = re.compile(r'^(?:\s*-- )?PJSIP/(.+?)-[0-9a-f]+ is (ringing|making progress)')
+re_semrota = re.compile(r'Executing \[(\d{6,})@from-internal:1\] ResetCDR\("([^"]+)"')
+re_end = re.compile(r'Executing \[h@(from-internal|from-internal-xfer|macro-dialout-trunk|trunk-dial-with-exten)[:\]]'
+                    r'|Spawn extension \((from-internal|from-internal-xfer|macro-dialout-trunk|trunk-dial-with-exten|macro-outisbusy),')
+
+def ts2dt(s):
+    return datetime.datetime.strptime(s, '%Y-%m-%d %H:%M:%S')
+
+class Saidas(object):
+    def __init__(self, pend):
+        self.calls = pend or {}       # chave -> registro
+        self.ativo = {}               # C-id -> chave atual
+        for k, r in self.calls.items():
+            self.ativo[r['cid']] = k
+        self.prontos = []
+
+    def _novo(self, cid, ts):
+        # o contador C- do Asterisk volta a zero a cada reinicio: a hora de inicio entra na chave
+        base = '%s.%s' % (cid, re.sub(r'\D', '', ts)[2:])
+        k = base
+        n = 1
+        while k in self.calls or any(p['k'] == k for p in self.prontos):
+            n += 1
+            k = '%s.%d' % (base, n)
+        r = {'k': k, 'cid': cid, 'ini': ts, 'fim': ts, 'ramal': '', 'num': '', 'att': [], 'ans': None,
+             'prog': False, 'done': False}
+        self.calls[k] = r
+        self.ativo[cid] = k
+        return r
+
+    def linha(self, raw):
+        if '[C-' not in raw:
+            return
+        m = re_line.match(raw)
+        if not m:
+            return
+        ts, cid, mod, msg = m.groups()
+        k = self.ativo.get(cid)
+        r = self.calls.get(k) if k else None
+
+        if mod == 'pbx.c':
+            e = re_macro.search(msg)
+            if e:
+                if r is None or r['done'] or r['att']:
+                    r = self._novo(cid, ts)
+                if not r['num']:
+                    r['num'] = e.group(1)
+                    ch = e.group(3)
+                    r['ramal'] = ch.split('/', 1)[1].rsplit('-', 1)[0] if '/' in ch else ch
+                return
+            e = re_semrota.search(msg)
+            if e:
+                r = self._novo(cid, ts)
+                r['num'] = e.group(1)
+                ch = e.group(2)
+                r['ramal'] = ch.split('/', 1)[1].rsplit('-', 1)[0] if '/' in ch else ch
+                r['semrota'] = True
+                return
+            if r is None:
+                return
+            r['fim'] = ts
+            e = re_dial.search(msg)
+            if e:
+                if r['done']:
+                    r = self._novo(cid, ts)
+                r['att'].append({'ts': ts, 'tr': e.group(2), 'env': e.group(1), 'st': '', 'ca': None, 'sip': ''})
+                return
+            e = re_fail.search(msg)
+            if e and r['att']:
+                a = r['att'][-1]
+                a['st'] = e.group(1)
+                a['ca'] = int(e.group(2))
+                return
+            if re_end.search(msg):
+                r['done'] = True
+            return
+
+        if r is None:
+            return
+        r['fim'] = ts
+        # o PJSIP nao escreve a resposta SIP no log; o motivo vem do DIALSTATUS/HANGUPCAUSE
+        if mod == 'app_dial.c':
+            e = re_ans.search(msg)
+            if e and r['att'] and e.group(1) == r['att'][-1]['tr']:
+                r['ans'] = ts
+                r['att'][-1]['st'] = 'ANSWER'
+                return
+            if re_prog.search(msg):
+                r['prog'] = True
+
+    def fecha(self, agora, forcar_todos=False):
+        """Separa os registros encerrados (ou parados ha mais de 6 h)."""
+        limite = (agora - datetime.timedelta(hours=6)).strftime('%Y-%m-%d %H:%M:%S')
+        for k in list(self.calls.keys()):
+            r = self.calls[k]
+            if r['done'] or r['fim'] < limite or forcar_todos:
+                del self.calls[k]
+                if self.ativo.get(r['cid']) == k:
+                    del self.ativo[r['cid']]
+                self.prontos.append(r)
+
+def le_incremental(caminho, pos, consumidor):
+    """Le a partir de pos ate a ultima linha completa. Devolve a nova posicao."""
+    with open(caminho, 'rb') as f:
+        f.seek(pos)
+        resto = b''
+        while True:
+            bloco = f.read(4 * 1024 * 1024)
+            if not bloco:
+                break
+            bloco = resto + bloco
+            linhas = bloco.split(b'\n')
+            resto = linhas.pop()
+            for l in linhas:
+                consumidor(l.decode('utf-8', 'replace'))
+            pos += len(bloco) - len(resto)
+    return pos
+
+def le_com_rotacao(st, chave, nome, consumidor):
+    """Le o arquivo de log desde a ultima posicao, inclusive o resto do arquivo que girou."""
+    atual = os.path.join(LOGDIR, nome)
+    info = st.get(chave)
+    s = os.stat(atual)
+    if info is None:
+        # primeira execucao: historico dos arquivos rotacionados (o corte por data fica com quem consome)
+        for f in sorted(glob.glob(os.path.join(LOGDIR, nome + '-2*'))):
+            if not f.endswith('.gz') and os.path.getsize(f) > 0:
+                le_incremental(f, 0, consumidor)
+        pos = le_incremental(atual, 0, consumidor)
+    elif info['ino'] != s.st_ino:
+        # o arquivo foi rotacionado: termina o antigo e comeca o novo
+        for f in glob.glob(os.path.join(LOGDIR, nome + '-2*')):
+            if os.stat(f).st_ino == info['ino']:
+                le_incremental(f, info['pos'], consumidor)
+                break
+        pos = le_incremental(atual, 0, consumidor)
+    else:
+        p = info['pos'] if info['pos'] <= s.st_size else 0
+        pos = le_incremental(atual, p, consumidor)
+    st[chave] = {'ino': s.st_ino, 'pos': pos}
+
+def processa_full(st, saidas):
+    le_com_rotacao(st, 'full', 'full', saidas.linha)
+
+def grava_saidas(db, prontos, nomes):
+    cur = db.cursor()
+    n = 0
+    for r in prontos:
+        if not r['att'] and not r.get('semrota'):
+            continue  # chamada interna, nao interessa
+        if r['ini'] < INICIO_HIST:
+            continue  # anterior ao inicio do historico deste servidor
+        norm = normaliza(r['num'] or (r['att'][0]['env'] if r['att'] else ''))
+        tipo = tipo_de(norm, r['num'])
+        falha_tronco = []
+        for a in r['att']:
+            if a['ca'] is not None and a['st'] != 'ANSWER' and CAUSAS.get(a['ca'], ('', ''))[1] == 'rede':
+                falha_tronco.append(u'%s: %s' % (a['tr'], CAUSAS[a['ca']][0]))
+        ini, fim = ts2dt(r['ini']), ts2dt(r['fim'])
+        causa, sip = None, ''
+        if not r['att']:
+            res, grupo = 'NAO_COMPLETADA', 'rota'
+            if len(norm) == 10 and norm[2] in '6789':
+                motivo = u'Sem rota: celular discado sem o 9'
+            else:
+                motivo = u'Sem rota: número fora do padrão de discagem'
+            tronco, espera, dur = '', 0, 0
+        else:
+            last = r['att'][-1]
+            tronco, sip = last['tr'], last['sip']
+            if r['ans']:
+                res, grupo, motivo = 'COMPLETADA', '', u'Completada'
+                espera = int((ts2dt(r['ans']) - ini).total_seconds())
+                dur = max(0, int((fim - ts2dt(r['ans'])).total_seconds()))
+            else:
+                # prioridade do motivo: algo sobre o destino/numero (em qualquer tentativa) >
+                # ramal desistiu na ultima tentativa > primeira falha de rede/tronco
+                res, espera, dur = 'NAO_COMPLETADA', int((fim - ini).total_seconds()), 0
+                escolhida = None
+                for a in r['att']:
+                    if a['st'] and a['st'] != 'ANSWER' and motivo_de(a['st'], a['ca'])[1] in ('destino', 'numero'):
+                        escolhida = a
+                        break
+                if escolhida is None and not last['st']:
+                    chamou = int((fim - ts2dt(last['ts'])).total_seconds())
+                    if r['prog'] and chamou >= 15:
+                        grupo, motivo = 'destino', u'Tocou e ninguém atendeu'
+                    elif r['prog']:
+                        grupo, motivo = 'ramal', u'Ramal desligou em menos de 15s'
+                    else:
+                        grupo, motivo = 'ramal', u'Ramal desligou antes de chamar'
+                else:
+                    if escolhida is None:
+                        escolhida = next(a for a in r['att'] if a['st'] and a['st'] != 'ANSWER')
+                    causa = escolhida['ca']
+                    motivo, grupo = motivo_de(escolhida['st'], causa)
+                    tronco, sip = escolhida['tr'], escolhida['sip']
+        tent = u' > '.join(u'%s:%s' % (a['tr'], a['st'] + ('/%s' % a['ca'] if a['ca'] is not None and a['st'] != 'ANSWER' else '') if a['st'] else u'?') for a in r['att'])
+        cur.execute(
+            "REPLACE INTO saida (callid,inicio,fim,ramal,nome,numero,num_norm,num8,tipo,tronco,tentativas,resultado,grupo,motivo,causa,sip,falha_tronco,espera,duracao)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            (r['k'], ini, fim, r['ramal'][:32], nomes.get(r['ramal'], u'')[:80], r['num'][:40], norm[:20], norm[-8:],
+             tipo, tronco[:32], tent[:255], res, grupo, motivo[:80], causa, sip[:64], u'; '.join(falha_tronco)[:120],
+             espera, dur))
+        cur.execute("DELETE FROM saida_tentativa WHERE callid=%s", (r['k'],))
+        for i, a in enumerate(r['att']):
+            cur.execute("INSERT INTO saida_tentativa (callid,seq,inicio,tronco,enviado,status,causa,sip) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                        (r['k'], i + 1, ts2dt(a['ts']), a['tr'][:32], a['env'][:40], a['st'] or '?', a['ca'], a['sip'][:64]))
+        n += 1
+    db.commit()
+    return n
+
+# ---------------------------------------------------------------- queue_log
+EVENTOS_FILA = set(['ENTERQUEUE', 'CONNECT', 'ABANDON', 'EXITWITHTIMEOUT', 'EXITEMPTY', 'EXITWITHKEY',
+                    'COMPLETEAGENT', 'COMPLETECALLER', 'TRANSFER', 'BLINDTRANSFER', 'ATTENDEDTRANSFER'])
+TRANSFERENCIAS = ('TRANSFER', 'BLINDTRANSFER', 'ATTENDEDTRANSFER')
+re_agente = re.compile(r'^(?:Local|PJSIP|SIP)/(\d+)')
+
+def nome_agente(ag, nomes):
+    """Membro fixo sem nome aparece no queue_log como Local/1001@from-queue/n: troca pelo nome do ramal."""
+    m = re_agente.match(ag or '')
+    if not m:
+        return ag or ''
+    return nomes.get(m.group(1)) or m.group(1)
+
+def processa_queue_log(st, db):
+    info = st.get('qlog')
+    corte = time.mktime(time.strptime(INICIO_HIST, '%Y-%m-%d')) if not info else 0
+    linhas = []
+    def cons(l):
+        p = l.split('|')
+        if len(p) < 5 or p[4] not in EVENTOS_FILA:
+            return
+        try:
+            t = int(p[0])
+        except ValueError:
+            return
+        if t < corte:
+            return
+        if p[4] in ('BLINDTRANSFER', 'ATTENDEDTRANSFER') and len(p) >= 8:
+            p[7] = p[-2]  # tempo de conversa (penultimo campo) guardado em d3
+        p += [''] * (8 - len(p))
+        linhas.append((datetime.datetime.fromtimestamp(t), p[1][:150], p[2][:16], p[3][:80], p[4], p[5][:40], p[6][:40], p[7][:40]))
+    le_com_rotacao(st, 'qlog', 'queue_log', cons)
+    cur = db.cursor()
+    for i in range(0, len(linhas), 1000):
+        cur.executemany("INSERT IGNORE INTO fila_evento (ts,callid,fila,agente,evento,d1,d2,d3) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
+                        linhas[i:i + 1000])
+    db.commit()
+    return len(linhas)
+
+# ---------------------------------------------------------------- entrantes
+def atualiza_troncos(st, db):
+    """Lista de troncos PJSIP lida do cadastro do FreePBX a cada coleta, somada aos nomes do .ini e aos
+    ja vistos antes (um tronco renomeado continua valendo para o historico com o nome antigo)."""
+    cur = db.cursor()
+    ativos = []
+    try:
+        cur.execute("SELECT channelid FROM asterisk.trunks WHERE tech = 'pjsip' AND disabled <> 'on' ORDER BY trunkid")
+        ativos = [r[0].strip() for r in cur.fetchall() if r[0] and r[0].strip()]
+    except MySQLdb.Error as ex:
+        sys.stderr.write('%s aviso: sem leitura de asterisk.trunks (%r); usando a lista do .ini\n' % (datetime.datetime.now(), ex))
+    vistos = st.get('troncos_vistos') or []
+    todos = []
+    for t in TRONCOS + vistos + ativos:
+        if t not in todos:
+            todos.append(t)
+    novos = [t for t in todos if t not in vistos]
+    if vistos and novos:
+        # nome novo: reavalia os ultimos dias para pegar chamadas que ja entraram por ele
+        volta = (datetime.datetime.now() - datetime.timedelta(days=7)).strftime('%Y-%m-%d %H:%M:%S')
+        st['entrada_desde'] = min(st.get('entrada_desde') or volta, volta)
+        sys.stderr.write('%s troncos novos na lista: %s\n' % (datetime.datetime.now(), ', '.join(novos)))
+    st['troncos_vistos'] = todos
+
+    # chamadas externas por um canal PJSIP que nao e ramal nem tronco conhecido (ficam fora dos numeros)
+    cur.execute("SELECT LEFT(channel, LENGTH(channel) - LENGTH(SUBSTRING_INDEX(channel, '-', -1)) - 1), COUNT(DISTINCT uniqueid), MAX(calldate), MAX(src)"
+                " FROM asteriskcdrdb.cdr WHERE calldate >= NOW() - INTERVAL 1 DAY AND channel LIKE 'PJSIP/%'"
+                " AND dcontext NOT LIKE 'from-internal%' GROUP BY 1")
+    desconhecidos = []
+    for canal, n, ult, src in cur.fetchall():
+        nome = canal[6:]
+        if not nome or nome.isdigit() or nome in todos or src in ORIGENS_IGNORAR:
+            continue
+        desconhecidos.append({'canal': canal, 'chamadas': int(n), 'ultima': ult.strftime('%Y-%m-%d %H:%M:%S')})
+    return todos, ativos, desconhecidos
+
+def processa_entradas(st, db, filas_nome, troncos, nomes):
+    desde = st.get('entrada_desde') or INICIO_HIST
+    cur = db.cursor()
+    if not troncos:
+        return 0  # nenhum tronco cadastrado ainda
+    rx = '^PJSIP/(%s)-' % '|'.join(re.escape(t) for t in troncos)
+    cur.execute(
+        "SELECT uniqueid, calldate, channel, did, src, dcontext, lastapp, duration, billsec"
+        " FROM asteriskcdrdb.cdr WHERE calldate >= %s AND channel REGEXP %s AND dcontext <> 'from-internal-xfer'"
+        " ORDER BY calldate", (desde, rx))
+    linhas = cur.fetchall()
+    cdr = {}
+    for u, cd, ch, did, src, ctx, app, dur, bill in linhas:
+        if src in ORIGENS_IGNORAR:
+            continue
+        if u not in cdr or dur > cdr[u][6]:
+            cdr[u] = (cd, ch, did, src, ctx, app, dur, bill)
+    if not cdr:
+        return 0
+    ev = {}
+    ini_ev = min(v[0] for v in cdr.values()) - datetime.timedelta(hours=1)
+    cur.execute("SELECT callid, ts, fila, agente, evento, d1, d2, d3 FROM fila_evento WHERE ts >= %s ORDER BY ts, id", (ini_ev,))
+    for c, ts, fila, ag, e, d1, d2, d3 in cur.fetchall():
+        if c in cdr:
+            ev.setdefault(c, []).append((ts, fila, ag, e, d1, d2, d3))
+    out = []
+    for u, (cd, ch, did, src, ctx, app, dur, bill) in cdr.items():
+        tronco = ch.split('/', 1)[1].rsplit('-', 1)[0]
+        evs = ev.get(u, [])
+        fila = atendente = detalhe = ''
+        espera = conversa = 0
+        entrou = [x for x in evs if x[3] == 'ENTERQUEUE']
+        fim = [x for x in evs if x[3] in ('CONNECT', 'ABANDON', 'EXITWITHTIMEOUT', 'EXITEMPTY', 'EXITWITHKEY')]
+        if entrou:
+            ult = fim[-1] if fim else None
+            fila = (ult or entrou[-1])[1]
+            if ult is None:
+                desf, detalhe = 'OUTRO', u'Entrou na fila sem desfecho registrado'
+            elif ult[3] == 'CONNECT':
+                desf, atendente = 'ATENDIDA', nome_agente(ult[2], nomes)
+                espera = int(ult[4] or 0)
+                comp = [x for x in evs if x[3] in ('COMPLETEAGENT', 'COMPLETECALLER') + TRANSFERENCIAS]
+                if comp:
+                    try:
+                        conversa = int(comp[-1][5] if comp[-1][3] not in TRANSFERENCIAS else comp[-1][6])
+                    except ValueError:
+                        conversa = 0
+                detalhe = u'Atendida' if len(set(x[1] for x in entrou)) == 1 else u'Atendida após estouro de fila'
+                if comp and comp[-1][3] == 'COMPLETECALLER' and conversa <= 5:
+                    detalhe = u'Atendida, mas o cliente desligou em até 5s'
+            elif ult[3] == 'ABANDON':
+                desf = 'ABANDONO'
+                espera = int(ult[6] or 0)
+                detalhe = u'Desistiu após %ds na fila (posição %s)' % (espera, ult[4])
+            elif ult[3] == 'EXITWITHTIMEOUT':
+                desf, detalhe = 'TIMEOUT', u'Tempo máximo da fila esgotado'
+                espera = int(ult[6] or 0) if ult[6].isdigit() else 0
+            elif ult[3] == 'EXITEMPTY':
+                desf, detalhe = 'SEM_ATENDENTE', u'Fila sem atendente disponível'
+            else:
+                desf, detalhe = 'OUTRO', u'Saiu da fila por tecla'
+        elif ctx.startswith('ivr-'):
+            desf = 'URA'
+            if dur <= 2:
+                detalhe = u'Caiu em até 2s'
+            elif app == 'WaitExten':
+                detalhe = u'Ouviu o menu e desligou antes de escolher'
+            else:
+                detalhe = u'Desligou durante o menu'
+        elif ctx.startswith('app-announcement') or ctx == 'app-blackhole':
+            desf, detalhe = 'FORA_HORARIO', u'Ouviu a mensagem de fora do horário'
+        elif ctx == 'ext-queues':
+            desf, detalhe = 'AVISO_FILA', u'Desligou durante o aviso de entrada da fila'
+        elif bill > 0 and app == 'Dial':
+            desf, detalhe = 'ATENDIDA', u'Atendida direto no ramal'
+        else:
+            desf, detalhe = 'OUTRO', u'%s / %s' % (ctx, app)
+        origem = src or ''
+        norm = normaliza(origem) if digitos(origem) else ''
+        out.append((u, cd, tronco[:32], (did or '')[:50], origem[:40], norm[-8:] if len(norm) >= 8 else '',
+                    desf, detalhe[:80], fila, filas_nome.get(fila, fila)[:40], atendente[:80], espera, dur, conversa))
+    for i in range(0, len(out), 500):
+        cur.executemany(
+            "INSERT INTO entrada (uniqueid,inicio,tronco,linha,origem,num8,desfecho,detalhe,fila,fila_nome,atendente,espera,duracao,conversa)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+            " ON DUPLICATE KEY UPDATE inicio=VALUES(inicio),tronco=VALUES(tronco),linha=VALUES(linha),origem=VALUES(origem),"
+            "num8=VALUES(num8),desfecho=VALUES(desfecho),detalhe=VALUES(detalhe),fila=VALUES(fila),fila_nome=VALUES(fila_nome),"
+            "atendente=VALUES(atendente),espera=VALUES(espera),duracao=VALUES(duracao),conversa=VALUES(conversa)",
+            out[i:i + 500])
+    db.commit()
+    # na proxima execucao basta reavaliar as ultimas 2 horas
+    st['entrada_desde'] = (datetime.datetime.now() - datetime.timedelta(hours=2)).strftime('%Y-%m-%d %H:%M:%S')
+    return len(out)
+
+def atualiza_retornos(db):
+    cur = db.cursor()
+    cur.execute("""
+      UPDATE entrada e SET
+        tentativa_em = (SELECT MIN(s.inicio) FROM saida s WHERE s.num8 = e.num8 AND s.inicio > e.inicio),
+        retorno_em   = (SELECT MIN(s.inicio) FROM saida s WHERE s.num8 = e.num8 AND s.inicio > e.inicio AND s.resultado = 'COMPLETADA'),
+        atendido_depois_em = (SELECT MIN(x.inicio) FROM (SELECT num8, inicio FROM entrada WHERE desfecho = 'ATENDIDA'
+                               AND inicio >= NOW() - INTERVAL 40 DAY) x WHERE x.num8 = e.num8 AND x.inicio > e.inicio)
+      WHERE e.desfecho NOT IN ('ATENDIDA') AND e.num8 <> '' AND e.inicio >= NOW() - INTERVAL 35 DAY""")
+    db.commit()
+
+def status(db, k, v):
+    cur = db.cursor()
+    cur.execute("REPLACE INTO coletor_status (k,v,atualizado) VALUES (%s,%s,NOW())", (k, v))
+    db.commit()
+
+# ---------------------------------------------------------------- main
+def main():
+    if not os.path.isdir(STATE_DIR):
+        os.makedirs(STATE_DIR)
+    lk = open(LOCK, 'w')
+    try:
+        fcntl.flock(lk, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except IOError:
+        return  # execucao anterior ainda rodando
+    t0 = time.time()
+    st = carrega_estado()
+    db = MySQLdb.connect(host='localhost', user=C('db_usuario'), passwd=C('db_senha'), db=ARGS.banco,
+                         charset='utf8', use_unicode=True)
+    cur = db.cursor()
+    cur.execute("SELECT extension, name FROM asterisk.users")
+    nomes = dict(cur.fetchall())
+    cur.execute("SELECT extension, descr FROM asterisk.queues_config")
+    filas_nome = dict(cur.fetchall())
+    # membros fixos de cada fila (define os ramais de quem so pode ver algumas filas)
+    membros = {}
+    try:
+        cur.execute("SELECT id, data FROM asterisk.queues_details WHERE keyword = 'member'")
+        for fid, data in cur.fetchall():
+            m = re_agente.match(data or '')
+            if m and m.group(1) not in membros.setdefault(fid, []):
+                membros[fid].append(m.group(1))
+    except MySQLdb.Error as ex:
+        membros = None
+        sys.stderr.write('%s aviso: sem leitura de asterisk.queues_details (%r)\n' % (datetime.datetime.now(), ex))
+
+    saidas = Saidas(st.get('pendentes'))
+    processa_full(st, saidas)
+    saidas.fecha(datetime.datetime.now())
+    n_s = grava_saidas(db, saidas.prontos, nomes)
+    st['pendentes'] = saidas.calls
+
+    n_q = processa_queue_log(st, db)
+    troncos, troncos_ativos, desconhecidos = atualiza_troncos(st, db)
+    n_e = processa_entradas(st, db, filas_nome, troncos, nomes)
+    atualiza_retornos(db)
+    db.cursor().execute("DELETE FROM login_falha WHERE ts < NOW() - INTERVAL 1 DAY")
+    db.commit()
+    salva_estado(st)
+    status(db, 'filas', json.dumps(filas_nome))
+    status(db, 'ramais', json.dumps(nomes))
+    if membros is not None:
+        status(db, 'membros', json.dumps(membros))
+    status(db, 'troncos', json.dumps({'entrada': troncos, 'status': troncos_ativos}))
+    status(db, 'canais_desconhecidos', json.dumps(desconhecidos))
+    status(db, 'ultima_coleta','saidas=%d fila=%d entradas=%d em %.1fs' % (n_s, n_q, n_e, time.time() - t0))
+    db.close()
+
+if __name__ == '__main__':
+    try:
+        main()
+    except Exception as ex:
+        sys.stderr.write('%s erro: %r\n' % (datetime.datetime.now(), ex))
+        import traceback
+        traceback.print_exc()
+        sys.exit(1)

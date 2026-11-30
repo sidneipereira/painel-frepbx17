@@ -1,0 +1,660 @@
+<?php
+require '/opt/painel-telefonia/web/lib.php';
+exige_login_api();
+
+$f = isset($_GET['f']) ? $_GET['f'] : '';
+try {
+    // cada funcao confere a permissao da aba antes de responder
+    if ($f === 'live') { exige(pode('vivo') || pode('filas')); json_saida(filtra_vivo(ao_vivo())); }
+    elseif ($f === 'fila') { exige(pode('filas')); json_saida(fila_dia(arg('fila'))); }
+    elseif ($f === 'entrada') { exige(pode('entrada')); list($de, $ate) = periodo(); json_saida(entradas($de, $ate)); }
+    elseif ($f === 'saida') { exige(pode('saida')); list($de, $ate) = periodo(); json_saida(saidas($de, $ate)); }
+    elseif ($f === 'detalhe') {
+        exige(arg('alvo') === 'entrada' ? (pode('entrada') || pode('vivo') || pode('filas')) : pode('saida'));
+        list($de, $ate) = periodo(); json_saida(detalhe($de, $ate));
+    }
+    elseif ($f === 'csv') { $t = arg('tipo'); exige(($t === 'entrada' || $t === 'saida') && pode($t)); list($de, $ate) = periodo(); csv($de, $ate, $t); }
+    elseif ($f === 'minha_senha') { json_saida(minha_senha(exige_post_csrf())); }
+    elseif (strpos($f, 'usuarios') === 0) { json_saida(usuarios($f)); }
+    else { header('HTTP/1.1 400 Bad Request'); json_saida(array('erro' => 'funcao')); }
+} catch (Exception $e) {
+    header($e->getCode() == 400 ? 'HTTP/1.1 400 Bad Request' : 'HTTP/1.1 500 Internal Server Error');
+    json_saida(array('erro' => $e->getMessage()));
+}
+
+// ------------------------------------------------------------------ utilidades
+function exige($ok) { if (!$ok) throw new Exception('Sem acesso a esta informação.', 400); }
+function arg($k) { return isset($_GET[$k]) ? (string)$_GET[$k] : ''; }
+
+function periodo() {
+    $de = isset($_GET['de']) ? $_GET['de'] : date('Y-m-d');
+    $ate = isset($_GET['ate']) ? $_GET['ate'] : $de;
+    foreach (array($de, $ate) as $d) {
+        if (!preg_match('/^\d{4}-\d\d-\d\d$/', $d)) throw new Exception('data inválida');
+    }
+    if ($ate < $de) { $t = $de; $de = $ate; $ate = $t; }
+    return array($de . ' 00:00:00', date('Y-m-d', strtotime($ate) + 86400) . ' 00:00:00');
+}
+
+function status_map($k) { return mapa_status($k); }
+
+function seg($hms) {
+    $p = explode(':', $hms);
+    return count($p) == 3 ? $p[0] * 3600 + $p[1] * 60 + $p[2] : (int)$hms;
+}
+
+function percentil($v, $p) {
+    if (!$v) return 0;
+    sort($v);
+    $i = (int)ceil($p * count($v)) - 1;
+    return $v[max(0, min($i, count($v) - 1))];
+}
+
+function por_serie($de, $ate) {
+    // ate 2 dias: por hora; acima: por dia
+    $dias = (strtotime($ate) - strtotime($de)) / 86400;
+    return $dias <= 2 ? array('hora', "DATE_FORMAT(inicio, '%Y-%m-%d %H:00')") : array('dia', 'DATE(inicio)');
+}
+
+$CAUSAS = array(
+    1 => 'Número inexistente', 3 => 'Sem rota para o destino', 16 => 'Normal', 17 => 'Ocupado',
+    18 => 'Destino não respondeu', 19 => 'Não atende / desligado / fora de área', 20 => 'Tronco fora do ar',
+    21 => 'Chamada recusada', 22 => 'Número mudou', 27 => 'Destino fora de serviço', 28 => 'Número em formato inválido',
+    31 => 'Falha não especificada', 34 => 'Operadora sem circuito (503)', 38 => 'Falha na rede da operadora (500)',
+    41 => 'Falha temporária da operadora', 42 => 'Congestionamento na operadora', 58 => 'Gateway GSM recusou a chamada',
+    102 => 'Tempo esgotado na operadora (504)');
+
+// ------------------------------------------------------------------ ao vivo
+function ao_vivo() {
+    $cache = '/var/tmp/painel-telefonia-live.json';
+    $fh = fopen($cache . '.lock', 'c');
+    flock($fh, LOCK_EX);
+    if (is_file($cache) && time() - filemtime($cache) < 2) {
+        $d = json_decode(file_get_contents($cache), true);
+        flock($fh, LOCK_UN);
+        return $d;
+    }
+    $d = monta_ao_vivo();
+    file_put_contents($cache . '.tmp', json_encode($d));
+    rename($cache . '.tmp', $cache);
+    flock($fh, LOCK_UN);
+    return $d;
+}
+
+function monta_ao_vivo() {
+    // lista de troncos: vem do cadastro do FreePBX pelo coletor; o .ini so vale se o coletor ainda nao gravou
+    $lista = function ($k) { return array_values(array_filter(array_map('trim', explode(',', (string)cfg($k, ''))), 'strlen')); };
+    $tl = status_map('troncos');
+    $troncos = !empty($tl['entrada']) ? $tl['entrada'] : $lista('troncos');
+    $troncos_status = !empty($tl['status']) ? $tl['status'] : $lista('troncos_status');
+    $ocultar = $lista('troncos_status_ocultar');
+    $troncos_status = array_values(array_diff($troncos_status, $ocultar));
+    $ignorar = array_map('trim', explode(',', cfg('origens_ignorar', '')));
+    $nomes_fila = status_map('filas');
+    $nomes_ramal = status_map('ramais');
+    $res = array('ts' => date('Y-m-d H:i:s'), 'erro' => null);
+
+    $qs = $ch = $dev = $cont = $regs = array();
+    try {
+        $ami = new Ami();
+        $qs = $ami->acao(array('Action' => 'QueueStatus'), 'QueueStatusComplete');
+        $ch = $ami->acao(array('Action' => 'CoreShowChannels'), 'CoreShowChannelsComplete');
+        $dev = $ami->acao(array('Action' => 'DeviceStateList'), 'DeviceStateListComplete');
+        // o contato fixo de um tronco so aparece no detalhe do endpoint (PJSIPShowContacts lista apenas registros de ramais)
+        foreach ($troncos_status as $nome) {
+            foreach ($ami->acao(array('Action' => 'PJSIPShowEndpoint', 'Endpoint' => $nome), 'EndpointDetailComplete') as $m) {
+                if (($m['Event'] ?? '') === 'ContactStatusDetail') { $m['Tronco'] = $nome; $cont[] = $m; }
+            }
+        }
+        $regs = $ami->acao(array('Action' => 'PJSIPShowRegistrationsOutbound'), 'OutboundRegistrationDetailComplete');
+        unset($ami);
+    } catch (Exception $e) {
+        $res['erro'] = $e->getMessage();
+    }
+
+    // troncos (PJSIP): o contato monitorado (qualify) diz se a operadora responde e em quanto tempo;
+    // sem monitoramento, vale o estado do dispositivo
+    $estado_disp = array();
+    foreach ($dev as $d) {
+        if (($d['Event'] ?? '') === 'DeviceStateChange' && strpos($d['Device'] ?? '', 'PJSIP/') === 0) $estado_disp[substr($d['Device'], 6)] = $d['State'] ?? '';
+    }
+    $contatos = array();
+    foreach ($cont as $c) {
+        $contatos[$c['Tronco']][] = array($c['Status'] ?? '', (float)($c['RoundtripUsec'] ?? 0) / 1000);
+    }
+    $registros = array();
+    foreach ($regs as $r) {
+        if (($r['Event'] ?? '') === 'OutboundRegistrationDetail') $registros[$r['ObjectName'] ?? ''] = $r['Status'] ?? '';
+    }
+    $tr = array();
+    foreach ($troncos_status as $nome) {
+        $s = 'Sem informação'; $nivel = 'neutro';
+        $cs = $contatos[$nome] ?? array();
+        $ok = array_values(array_filter($cs, function ($x) { return strcasecmp($x[0], 'Reachable') === 0; }));
+        $fora = array_filter($cs, function ($x) { return strcasecmp($x[0], 'Unreachable') === 0; });
+        if ($ok) {
+            $ms = (int)round(min(array_map(function ($x) { return $x[1]; }, $ok)));
+            $s = 'OK (' . $ms . ' ms)'; $nivel = $ms >= 2000 ? 'alerta' : 'ok';
+        } elseif ($fora) {
+            $s = 'Sem resposta'; $nivel = 'critico';
+        } elseif (isset($estado_disp[$nome])) {
+            $e = strtoupper($estado_disp[$nome]);
+            if ($e === 'UNAVAILABLE' || $e === 'INVALID') { $s = 'Indisponível'; $nivel = 'critico'; }
+            else { $s = $cs ? 'Disponível (sem monitoramento)' : 'Disponível'; $nivel = 'ok'; }
+        }
+        // registro na operadora (troncos que se registram): o nome do registro e o do tronco
+        foreach ($registros as $rn => $rs) {
+            if ($rn !== $nome) continue;
+            $s .= ' · registro: ' . $rs;
+            if (strcasecmp($rs, 'Registered') !== 0) $nivel = 'critico';
+        }
+        $tr[] = array('nome' => $nome, 'status' => $s, 'nivel' => $nivel);
+    }
+    $res['troncos'] = $tr;
+    $res['canais_desconhecidos'] = status_map('canais_desconhecidos');
+
+    // linhas testadas pelo monitor de linhas (arquivos .last atualizados nas ultimas 48 h)
+    $ln = array();
+    foreach (glob('/var/lib/asterisk/line-*.last') as $f) {
+        if (time() - filemtime($f) > 172800) continue;
+        $num = preg_replace('/^.*line-|\.last$/', '', $f);
+        $st = trim(@file_get_contents($f));
+        $ln[] = array('numero' => $num, 'status' => $st, 'quando' => date('d/m H:i', filemtime($f)),
+                      'nivel' => $st === 'ANSWER' ? 'ok' : 'critico');
+    }
+    $res['linhas'] = $ln;
+
+    // canais
+    $canais = array();
+    foreach ($ch as $c) {
+        if (isset($c['Event']) && $c['Event'] === 'CoreShowChannel') $canais[$c['Channel']] = $c;
+    }
+    // Asterisk 22: o campo e CallerIDNum e nao existe BridgedChannel; quem esta na mesma ponte (BridgeId) e o par
+    $ponte = array();
+    foreach ($canais as $nome => $c) {
+        if (($c['BridgeId'] ?? '') !== '') $ponte[$c['BridgeId']][] = $nome;
+    }
+    foreach ($canais as $nome => &$c) {
+        $c['CallerIDnum'] = $c['CallerIDNum'] ?? '';
+        foreach (array('ConnectedLineNum', 'Application', 'ApplicationData', 'Context', 'Duration', 'ChannelStateDesc') as $k) {
+            if (!isset($c[$k])) $c[$k] = '';
+        }
+        $b = $c['BridgeId'] ?? '';
+        $c['BridgedChannel'] = $b !== '' ? implode(' ', array_diff($ponte[$b], array($nome))) : '';
+    }
+    unset($c);
+    $por_ramal = array();
+    foreach ($canais as $nome => $c) {
+        if (preg_match('#^PJSIP/(\d+)-#', $nome, $m) && !isset($por_ramal[$m[1]])) $por_ramal[$m[1]] = $c;
+    }
+
+    // filas e agentes
+    $filas = array(); $agentes = array();
+    foreach ($qs as $m) {
+        if (!isset($m['Event'])) continue;
+        $qn = isset($m['Queue']) ? $m['Queue'] : '';
+        if ($m['Event'] === 'QueueParams') {
+            $filas[$qn] = array('fila' => $qn, 'nome' => isset($nomes_fila[$qn]) ? $nomes_fila[$qn] : $qn,
+                'esperando' => (int)$m['Calls'], 'espera_media' => (int)$m['Holdtime'], 'atendidas' => (int)$m['Completed'],
+                'abandonadas' => (int)$m['Abandoned'], 'nivel_servico' => (float)$m['ServicelevelPerf'],
+                'membros' => 0, 'livres' => 0, 'chamadas' => array());
+        } elseif ($m['Event'] === 'QueueEntry') {
+            $filas[$qn]['chamadas'][] = array('posicao' => (int)$m['Position'], 'numero' => $m['CallerIDNum'],
+                'nome' => $m['CallerIDName'] !== $m['CallerIDNum'] ? $m['CallerIDName'] : '', 'espera' => (int)$m['Wait']);
+        } elseif ($m['Event'] === 'QueueMember') {
+            $loc = $m['Location'];
+            $ramal = preg_match('#(?:Local|PJSIP|SIP)/(\d+)#', $loc, $mm) ? $mm[1] : $loc;
+            $st = (int)$m['Status'];
+            // membro fixo sem nome vem como Local/1001@from-queue/n: usa o nome do ramal (igual ao coletor)
+            $nm = $m['Name'] ?? '';
+            if ($nm === '' || preg_match('#^(?:Local|PJSIP|SIP)/\d+#', $nm)) $nm = !empty($nomes_ramal[$ramal]) ? $nomes_ramal[$ramal] : $ramal;
+            $pausado = isset($m['Paused']) && $m['Paused'] == '1';
+            if (isset($filas[$qn])) {
+                $filas[$qn]['membros']++;
+                if ($st == 1 && !$pausado) $filas[$qn]['livres']++;
+            }
+            if (!isset($agentes[$ramal])) {
+                $agentes[$ramal] = array('ramal' => $ramal, 'nome' => $nm, 'status' => $st, 'pausado' => $pausado,
+                    'filas' => array(), 'atendidas' => 0, 'ultima' => 0);
+            }
+            $a =& $agentes[$ramal];
+            $a['filas'][] = isset($nomes_fila[$qn]) ? $nomes_fila[$qn] : $qn;
+            $a['atendidas'] += (int)$m['CallsTaken'];
+            $a['ultima'] = max($a['ultima'], (int)$m['LastCall']);
+            $a['pausado'] = $a['pausado'] || $pausado;
+            unset($a);
+        }
+    }
+    $rotulo = array(0 => 'desconhecido', 1 => 'livre', 2 => 'em conversa', 3 => 'em conversa', 4 => 'inválido',
+                    5 => 'desconectado', 6 => 'tocando', 7 => 'tocando', 8 => 'em conversa');
+    foreach ($agentes as $r => &$a) {
+        $a['estado'] = $a['pausado'] ? 'pausa' : (isset($rotulo[$a['status']]) ? $rotulo[$a['status']] : 'desconhecido');
+        $a['com'] = ''; $a['duracao'] = 0;
+        if (isset($por_ramal[$r])) {
+            $c = $por_ramal[$r];
+            $a['duracao'] = seg($c['Duration']);
+            $desc = array('', '<unknown>', 'unknown', 's');
+            $outro = !in_array($c['ConnectedLineNum'], $desc) ? $c['ConnectedLineNum'] : '';
+            if ($outro === '' && $c['CallerIDnum'] !== $r && !in_array($c['CallerIDnum'], $desc)) $outro = $c['CallerIDnum'];
+            if ($outro === '') $outro = 'chamada interna';
+            $a['com'] = $outro;
+            if (in_array($a['estado'], array('livre', 'desconhecido')) && $c['ChannelStateDesc'] === 'Up') $a['estado'] = 'em conversa';
+        }
+        $a['ultima_ha'] = $a['ultima'] ? time() - $a['ultima'] : null;
+        $a['filas'] = array_values(array_unique($a['filas']));
+    }
+    unset($a);
+    $ordem = array('tocando' => 0, 'em conversa' => 1, 'livre' => 2, 'pausa' => 3,
+                   'desconectado' => 4, 'inválido' => 5, 'desconhecido' => 5);
+    uasort($agentes, function ($x, $y) use ($ordem) {
+        $a = $ordem[$x['estado']]; $b = $ordem[$y['estado']];
+        return $a == $b ? strcmp($x['nome'], $y['nome']) : $a - $b;
+    });
+    foreach ($filas as &$fq) {
+        usort($fq['chamadas'], function ($x, $y) { return $x['posicao'] - $y['posicao']; });
+        $fq['maior_espera'] = $fq['chamadas'] ? max(array_map(function ($c) { return $c['espera']; }, $fq['chamadas'])) : 0;
+    }
+    unset($fq);
+    // atendidas e abandonos de hoje pelo banco: mesma conta da aba Entrantes e do detalhe ao clicar
+    foreach ($filas as &$fq) { $fq['atendidas'] = 0; $fq['abandonadas'] = 0; }
+    unset($fq);
+    foreach (q("SELECT fila, SUM(desfecho = 'ATENDIDA') a, SUM(desfecho = 'ABANDONO') b FROM entrada
+                WHERE inicio >= ? AND fila <> '' GROUP BY fila", array(date('Y-m-d 00:00:00'))) as $r) {
+        if (isset($filas[$r['fila']])) { $filas[$r['fila']]['atendidas'] = (int)$r['a']; $filas[$r['fila']]['abandonadas'] = (int)$r['b']; }
+    }
+    $res['filas'] = array_values($filas);
+    // atendidas de hoje por atendente e fila, pelo banco: o contador do Asterisk (CallsTaken) zera a cada "Apply Config"
+    $por_ag = array();
+    foreach (q("SELECT atendente, fila, COUNT(*) n, MAX(UNIX_TIMESTAMP(inicio) + espera + conversa) fim FROM entrada
+                WHERE inicio >= ? AND desfecho = 'ATENDIDA' AND atendente <> '' GROUP BY atendente, fila", array(date('Y-m-d 00:00:00'))) as $r) {
+        $por_ag[$r['atendente']][$r['fila']] = array((int)$r['n'], (int)$r['fim']);
+    }
+    $agora = time();
+    foreach ($agentes as &$a) {
+        $a['atendidas_fila'] = array(); $a['atendidas'] = 0; $fim = 0;
+        if (isset($por_ag[$a['nome']])) {
+            foreach ($por_ag[$a['nome']] as $fq => $x) {
+                $a['atendidas_fila'][(string)$fq] = $x[0]; $a['atendidas'] += $x[0]; $fim = max($fim, $x[1]);
+            }
+        }
+        // "livre ha": usa o banco quando o Asterisk perdeu a ultima chamada no reload
+        if (!$a['ultima'] && $fim) { $a['ultima'] = $fim; $a['ultima_ha'] = max(0, $agora - $fim); }
+    }
+    unset($a);
+    $res['agentes'] = array_values($agentes);
+
+    // chamadas em curso pelos troncos
+    $ent = array(); $sai = array();
+    foreach ($canais as $nome => $c) {
+        if (preg_match('#^PJSIP/(\d+)-#', $nome, $m) && $c['Application'] === 'Dial'
+            && preg_match('#^PJSIP/([^@,]+)@([^,]+)#', $c['ApplicationData'], $d) && in_array($d[2], $troncos)) {
+            $sai[] = array('ramal' => $m[1], 'nome' => isset($nomes_ramal[$m[1]]) ? $nomes_ramal[$m[1]] : '',
+                'numero' => $d[1], 'tronco' => $d[2], 'duracao' => seg($c['Duration']),
+                'estado' => $c['BridgedChannel'] !== '' ? 'em conversa' : 'chamando');
+            continue;
+        }
+        $t = null;
+        foreach ($troncos as $x) { if (strpos($nome, 'PJSIP/' . $x . '-') === 0) { $t = $x; break; } }
+        if ($t === null || $c['Application'] === 'AppDial' || in_array($c['CallerIDnum'], $ignorar)) continue;
+        if ($c['BridgedChannel'] !== '') {
+            $com = preg_match('#(?:Local|PJSIP)/(\d+)[-@]#', $c['BridgedChannel'], $mm) ? $mm[1] : '';
+            $onde = $com ? 'com ' . (isset($nomes_ramal[$com]) ? $nomes_ramal[$com] : $com) : 'em conversa';
+            $fase = 'conversa'; $qn = '';
+        } elseif ($c['Application'] === 'Queue') {
+            $com = '';
+            $qn = strtok($c['ApplicationData'], ',');
+            $onde = 'Fila ' . (isset($nomes_fila[$qn]) ? $nomes_fila[$qn] : $qn);
+            $fase = 'fila';
+        } elseif (strpos($c['Context'], 'ivr') === 0) {
+            $onde = 'URA'; $fase = 'ura'; $com = $qn = '';
+        } else {
+            $onde = $c['Application'] === 'Playback' ? 'mensagem' : $c['Application']; $fase = 'outro'; $com = $qn = '';
+        }
+        $ent[] = array('numero' => $c['CallerIDnum'], 'tronco' => $t, 'onde' => $onde, 'fase' => $fase, 'duracao' => seg($c['Duration']),
+                       'fila' => $qn, 'ramal' => $com);
+    }
+    usort($ent, function ($x, $y) { return $y['duracao'] - $x['duracao']; });
+    usort($sai, function ($x, $y) { return $y['duracao'] - $x['duracao']; });
+    $res['em_curso'] = array('entrantes' => $ent, 'saidas' => $sai);
+
+    // hoje e "para retornar" saem do banco e dependem do escopo: quem tem escopo recalcula em filtra_vivo()
+    $res['hoje'] = hoje(null);
+    $res['retornar'] = para_retornar(null);
+    $c = q("SELECT v, atualizado FROM coletor_status WHERE k = 'ultima_coleta'")->fetch();
+    $res['coleta'] = $c ? $c['atualizado'] : null;
+    return $res;
+}
+
+// totais de hoje (banco, atualizado pelo coletor a cada minuto); $e = escopo ou null para tudo
+function hoje($e) {
+    $hoje = date('Y-m-d 00:00:00');
+    list($fs, $fp) = $e === null ? array('', array()) : escopo_sql('fila', 'fila');
+    list($rs, $rp) = $e === null ? array('', array()) : escopo_sql('ramal', 'ramal');
+    $pe = array_merge(array($hoje), $fp); $ps = array_merge(array($hoje), $rp);
+    $en = array();
+    foreach (q("SELECT desfecho, COUNT(*) n FROM entrada WHERE inicio >= ?$fs GROUP BY desfecho", $pe) as $r) $en[$r['desfecho']] = (int)$r['n'];
+    $s = array();
+    foreach (q("SELECT resultado, COUNT(*) n FROM saida WHERE inicio >= ?$rs GROUP BY resultado", $ps) as $r) $s[$r['resultado']] = (int)$r['n'];
+    $mot = q("SELECT motivo, COUNT(*) n FROM saida WHERE inicio >= ?$rs AND resultado = 'NAO_COMPLETADA' GROUP BY motivo ORDER BY n DESC LIMIT 4", $ps)->fetchAll();
+    $esp = q("SELECT AVG(espera) m FROM entrada WHERE inicio >= ?$fs AND desfecho = 'ATENDIDA'", $pe)->fetch();
+    return array('entrada' => $en, 'saida' => $s, 'motivos_saida' => $mot, 'espera_media' => (int)round((float)$esp['m']));
+}
+
+// recorta o "ao vivo" para as filas do usuario (o servidor nunca manda o que ele nao pode ver)
+function filtra_vivo($d) {
+    $d = filtra_vivo_filas($d);
+    if (!pode('saida')) {
+        $d['em_curso']['saidas'] = array();
+        $d['hoje']['saida'] = array(); $d['hoje']['motivos_saida'] = array();
+    }
+    return $d;
+}
+function filtra_vivo_filas($d) {
+    $e = escopo();
+    if ($e === null) return $d;
+    $d['restrito'] = true;
+    $d['escopo'] = $e['nomes'];
+    $d['troncos'] = array(); $d['linhas'] = array(); $d['canais_desconhecidos'] = array();
+    $filas = array();
+    foreach ($d['filas'] as $f) if (in_array((string)$f['fila'], $e['filas'], true)) $filas[] = $f;
+    $d['filas'] = $filas;
+    $ramais = array_fill_keys($e['ramais'], true);
+    $ag = array();
+    foreach ($d['agentes'] as $a) {
+        $a['filas'] = array_values(array_intersect($a['filas'], $e['nomes']));
+        if (!$a['filas']) continue;
+        // so conta o que foi atendido nas filas que o usuario pode ver
+        $a['atendidas'] = 0;
+        foreach ($e['filas'] as $fq) if (isset($a['atendidas_fila'][$fq])) $a['atendidas'] += $a['atendidas_fila'][$fq];
+        $a['atendidas_fila'] = array_intersect_key($a['atendidas_fila'], array_flip($e['filas']));
+        $ramais[$a['ramal']] = true; // membros dinamicos (logados por codigo) tambem contam
+        $ag[] = $a;
+    }
+    $d['agentes'] = $ag;
+    $ent = array();
+    foreach ($d['em_curso']['entrantes'] as $c) {
+        $ok = ($c['fase'] === 'fila' && in_array((string)$c['fila'], $e['filas'], true))
+           || ($c['fase'] === 'conversa' && $c['ramal'] !== '' && isset($ramais[$c['ramal']]));
+        if ($ok) $ent[] = $c;
+    }
+    $sai = array();
+    foreach ($d['em_curso']['saidas'] as $c) if (isset($ramais[$c['ramal']])) $sai[] = $c;
+    $d['em_curso'] = array('entrantes' => $ent, 'saidas' => $sai);
+    $d['hoje'] = hoje($e);
+    $d['retornar'] = para_retornar($e);
+    return $d;
+}
+
+// nao atendidas de ontem e hoje, sem retorno completado e sem o cliente ter sido atendido depois
+function para_retornar($e) {
+    list($fs, $fp) = $e === null ? array('', array()) : escopo_sql('fila', 'fila');
+    $rows = q("SELECT inicio, origem, num8, desfecho, detalhe, fila_nome, espera, tentativa_em
+               FROM entrada WHERE inicio >= CURDATE() - INTERVAL 1 DAY AND desfecho <> 'ATENDIDA' AND num8 <> ''
+               AND retorno_em IS NULL AND atendido_depois_em IS NULL AND detalhe <> 'Caiu em até 2s'$fs
+               ORDER BY inicio DESC", $fp)->fetchAll();
+    $vistos = array(); $out = array();
+    foreach ($rows as $r) {
+        if (isset($vistos[$r['num8']])) { $out[$vistos[$r['num8']]]['vezes']++; continue; }
+        $vistos[$r['num8']] = count($out);
+        $r['vezes'] = 1;
+        $out[] = $r;
+    }
+    return array_slice($out, 0, 60);
+}
+
+// ------------------------------------------------------------------ dia de uma fila (aba Filas)
+function fila_dia($fila) {
+    $e = escopo();
+    $existe = mapa_status('filas');
+    if (!isset($existe[$fila]) || ($e !== null && !in_array($fila, $e['filas'], true))) throw new Exception('Fila sem acesso.', 400);
+    $hoje = date('Y-m-d 00:00:00'); $p = array($hoje, $fila);
+    $res = array('fila' => $fila, 'nome' => $existe[$fila]);
+    $h = array();
+    foreach (q("SELECT HOUR(inicio) h, SUM(desfecho = 'ATENDIDA') a, SUM(desfecho <> 'ATENDIDA') b FROM entrada
+                WHERE inicio >= ? AND fila = ? GROUP BY h", $p) as $r) $h[(int)$r['h']] = $r;
+    $ini = $h ? min(7, min(array_keys($h))) : 7; $fim = max((int)date('G'), $h ? max(array_keys($h)) : 0);
+    $serie = array();
+    for ($i = $ini; $i <= $fim; $i++) {
+        $serie[] = array('k' => date('Y-m-d') . sprintf(' %02d:00', $i), 'atendidas' => isset($h[$i]) ? (int)$h[$i]['a'] : 0,
+                         'perdidas' => isset($h[$i]) ? (int)$h[$i]['b'] : 0);
+    }
+    $res['serie'] = $serie;
+    $res['resumo'] = q("SELECT COUNT(*) total, SUM(desfecho = 'ATENDIDA') atendidas, SUM(desfecho = 'ABANDONO') abandonos,
+                        SUM(desfecho = 'ATENDIDA' AND espera <= 60) ate60, ROUND(AVG(IF(desfecho = 'ATENDIDA', espera, NULL))) espera_media,
+                        MAX(IF(desfecho = 'ATENDIDA', espera, NULL)) espera_max, ROUND(AVG(IF(desfecho = 'ATENDIDA', conversa, NULL))) conversa_media
+                        FROM entrada WHERE inicio >= ? AND fila = ?", $p)->fetch();
+    $res['atendentes'] = q("SELECT atendente, COUNT(*) atendidas, ROUND(AVG(conversa)) conversa_media, ROUND(AVG(espera)) espera_media
+                            FROM entrada WHERE inicio >= ? AND fila = ? AND desfecho = 'ATENDIDA' AND atendente <> ''
+                            GROUP BY atendente", $p)->fetchAll();
+    $res['ultimas'] = q("SELECT inicio, origem, desfecho, detalhe, atendente, espera, conversa FROM entrada
+                         WHERE inicio >= ? AND fila = ? ORDER BY inicio DESC LIMIT 15", $p)->fetchAll();
+    return $res;
+}
+
+// ------------------------------------------------------------------ entrantes
+function entradas($de, $ate) {
+    list($fs, $fp) = escopo_sql('fila', 'fila');
+    $p = array_merge(array($de, $ate), $fp);
+    $res = array('de' => $de, 'ate' => $ate);
+    $res['resumo'] = q("SELECT desfecho, COUNT(*) n FROM entrada WHERE inicio >= ? AND inicio < ?$fs GROUP BY desfecho ORDER BY n DESC", $p)->fetchAll();
+    $res['detalhes'] = q("SELECT desfecho, detalhe, COUNT(*) n FROM entrada WHERE inicio >= ? AND inicio < ?$fs AND desfecho <> 'ATENDIDA'
+                          GROUP BY desfecho, detalhe ORDER BY n DESC", $p)->fetchAll();
+    list($tipo, $expr) = por_serie($de, $ate);
+    $res['serie_tipo'] = $tipo;
+    $res['serie'] = q("SELECT $expr k, SUM(desfecho = 'ATENDIDA') atendidas, SUM(desfecho <> 'ATENDIDA') perdidas
+                       FROM entrada WHERE inicio >= ? AND inicio < ?$fs GROUP BY k ORDER BY k", $p)->fetchAll();
+    $res['filas'] = q("SELECT fila, MAX(fila_nome) nome, COUNT(*) total, SUM(desfecho = 'ATENDIDA') atendidas,
+                       SUM(desfecho = 'ABANDONO') abandonos, ROUND(AVG(IF(desfecho = 'ATENDIDA', espera, NULL))) espera_media,
+                       SUM(desfecho = 'ATENDIDA' AND espera <= 60) ate60
+                       FROM entrada WHERE inicio >= ? AND inicio < ?$fs AND fila <> '' GROUP BY fila ORDER BY total DESC", $p)->fetchAll();
+    $res['atendentes'] = q("SELECT atendente, COUNT(*) atendidas, ROUND(AVG(conversa)) conversa_media, ROUND(AVG(espera)) espera_media
+                            FROM entrada WHERE inicio >= ? AND inicio < ?$fs AND desfecho = 'ATENDIDA' AND atendente <> ''
+                            GROUP BY atendente ORDER BY atendidas DESC", $p)->fetchAll();
+    $esp = array();
+    foreach (q("SELECT espera FROM entrada WHERE inicio >= ? AND inicio < ?$fs AND desfecho = 'ATENDIDA' AND fila <> ''", $p) as $r) $esp[] = (int)$r['espera'];
+    $res['espera'] = array('media' => $esp ? (int)round(array_sum($esp) / count($esp)) : 0, 'mediana' => percentil($esp, 0.5),
+                           'p90' => percentil($esp, 0.9), 'max' => $esp ? max($esp) : 0);
+    $res['lista'] = q("SELECT inicio, origem, linha, tronco, desfecho, detalhe, fila_nome, espera, duracao,
+                       tentativa_em, retorno_em, atendido_depois_em
+                       FROM entrada WHERE inicio >= ? AND inicio < ?$fs AND desfecho <> 'ATENDIDA' ORDER BY inicio DESC LIMIT 5000", $p)->fetchAll();
+    return $res;
+}
+
+// ------------------------------------------------------------------ saidas
+function saidas($de, $ate) {
+    global $CAUSAS;
+    list($fs, $fp) = escopo_sql('ramal', 'ramal');
+    $p = array_merge(array($de, $ate), $fp);
+    list($ts, $tp) = escopo_sql('s.ramal', 'ramal');
+    $res = array('de' => $de, 'ate' => $ate);
+    $res['resumo'] = q("SELECT resultado, COUNT(*) n FROM saida WHERE inicio >= ? AND inicio < ?$fs GROUP BY resultado", $p)->fetchAll();
+    $res['motivos'] = q("SELECT motivo, grupo, COUNT(*) n FROM saida WHERE inicio >= ? AND inicio < ?$fs AND resultado = 'NAO_COMPLETADA'
+                         GROUP BY motivo, grupo ORDER BY n DESC", $p)->fetchAll();
+    list($tipo, $expr) = por_serie($de, $ate);
+    $res['serie_tipo'] = $tipo;
+    $res['serie'] = q("SELECT $expr k, SUM(resultado = 'COMPLETADA') completadas, SUM(resultado <> 'COMPLETADA') falhas
+                       FROM saida WHERE inicio >= ? AND inicio < ?$fs GROUP BY k ORDER BY k", $p)->fetchAll();
+    $tr = array();
+    foreach (q("SELECT t.tronco, t.status, t.causa, COUNT(*) n FROM saida_tentativa t" . ($ts ? " JOIN saida s ON s.callid = t.callid" : '') . "
+                WHERE t.inicio >= ? AND t.inicio < ?$ts GROUP BY t.tronco, t.status, t.causa ORDER BY n DESC", array_merge(array($de, $ate), $tp)) as $r) {
+        $t = $r['tronco'];
+        if (!isset($tr[$t])) $tr[$t] = array('tronco' => $t, 'tentativas' => 0, 'atendidas' => 0, 'falhas' => array());
+        $tr[$t]['tentativas'] += $r['n'];
+        if ($r['status'] === 'ANSWER') { $tr[$t]['atendidas'] += $r['n']; continue; }
+        if ($r['status'] === '?') { $rot = 'Ramal desligou antes'; }
+        elseif ($r['status'] === 'NOANSWER') { $rot = 'Não atendeu'; }
+        else { $rot = isset($CAUSAS[(int)$r['causa']]) ? $CAUSAS[(int)$r['causa']] : $r['status'] . ' / causa ' . $r['causa']; }
+        $tr[$t]['falhas'][] = array('motivo' => $rot, 'n' => (int)$r['n'], 'status' => $r['status'], 'causa' => $r['causa']);
+    }
+    $res['troncos'] = array_values($tr);
+    $res['ramais'] = q("SELECT ramal, MAX(nome) nome, COUNT(*) total, SUM(resultado = 'COMPLETADA') completadas,
+                        SUM(grupo = 'rota') sem_rota, SUM(grupo IN ('numero')) numero_invalido, SUM(grupo = 'rede') rede
+                        FROM saida WHERE inicio >= ? AND inicio < ?$fs GROUP BY ramal ORDER BY total DESC", $p)->fetchAll();
+    $res['tipos'] = q("SELECT tipo, COUNT(*) total, SUM(resultado = 'COMPLETADA') completadas
+                       FROM saida WHERE inicio >= ? AND inicio < ?$fs GROUP BY tipo ORDER BY total DESC", $p)->fetchAll();
+    $res['lista'] = q("SELECT inicio, ramal, nome, numero, tipo, tronco, tentativas, motivo, grupo, sip, falha_tronco, espera
+                       FROM saida WHERE inicio >= ? AND inicio < ?$fs AND resultado = 'NAO_COMPLETADA' ORDER BY inicio DESC LIMIT 5000", $p)->fetchAll();
+    return $res;
+}
+
+// ------------------------------------------------------------------ detalhe de um numero agrupado (gaveta)
+function detalhe($de, $ate) {
+    $alvo = arg('alvo');
+    $w = array(); $p = array($de, $ate);
+    $filtro = function ($col, $k) use (&$w, &$p) {
+        $v = arg($k);
+        if ($v === '') return;
+        $vs = explode('|', $v);
+        $w[] = "$col IN (" . implode(',', array_fill(0, count($vs), '?')) . ")";
+        foreach ($vs as $x) $p[] = $x;
+    };
+    if (arg('k') !== '') { list(, $expr) = por_serie($de, $ate); $w[] = "$expr = ?"; $p[] = arg('k'); }
+    if ($alvo === 'entrada') {
+        $filtro('desfecho', 'desfecho'); $filtro('detalhe', 'detalhe'); $filtro('fila', 'fila'); $filtro('atendente', 'atendente');
+        if (arg('perdidas') === '1') $w[] = "desfecho <> 'ATENDIDA'";
+        $filtro('num8', 'num8');
+        // mesma regra da lista "Para retornar"
+        if (arg('sem_retorno') === '1') $w[] = "retorno_em IS NULL AND atendido_depois_em IS NULL AND detalhe <> 'Caiu em até 2s'";
+        $sql = "SELECT inicio, origem, desfecho, detalhe, fila_nome, atendente, espera, conversa, duracao, tronco,
+                tentativa_em, retorno_em, atendido_depois_em FROM entrada WHERE inicio >= ? AND inicio < ?";
+    } elseif ($alvo === 'saida') {
+        $filtro('resultado', 'resultado'); $filtro('grupo', 'grupo'); $filtro('motivo', 'motivo'); $filtro('ramal', 'ramal'); $filtro('tipo', 'tipo');
+        $sql = "SELECT inicio, ramal, nome, numero, tipo, tronco, tentativas, resultado, motivo, sip, duracao FROM saida WHERE inicio >= ? AND inicio < ?";
+    } elseif ($alvo === 'tentativa') {
+        $filtro('t.tronco', 'tronco'); $filtro('t.status', 'status');
+        if (arg('causa') === 'nulo') $w[] = 't.causa IS NULL'; else $filtro('t.causa', 'causa');
+        $sql = "SELECT t.inicio, s.ramal, s.nome, s.numero, t.tronco, t.enviado, t.status, t.causa, t.sip, s.resultado
+                FROM saida_tentativa t LEFT JOIN saida s ON s.callid = t.callid WHERE t.inicio >= ? AND t.inicio < ?";
+    } else {
+        throw new Exception('detalhe inválido', 400);
+    }
+    list($es, $ep) = $alvo === 'entrada' ? escopo_sql('fila', 'fila') : escopo_sql($alvo === 'saida' ? 'ramal' : 's.ramal', 'ramal');
+    if ($es !== '') { $w[] = substr($es, 5); $p = array_merge($p, $ep); }
+    if ($w) $sql .= ' AND ' . implode(' AND ', $w);
+    $sql .= ($alvo === 'tentativa' ? ' ORDER BY t.inicio DESC' : ' ORDER BY inicio DESC') . ' LIMIT 5001';
+    $l = q($sql, $p)->fetchAll();
+    $mais = count($l) > 5000;
+    if ($mais) array_pop($l);
+    return array('alvo' => $alvo, 'lista' => $l, 'limite' => $mais);
+}
+
+// ------------------------------------------------------------------ csv
+function csv($de, $ate, $tipo) {
+    if ($tipo === 'entrada') {
+        list($fs, $fp) = escopo_sql('fila', 'fila');
+        $st = q("SELECT inicio, origem, linha, tronco, desfecho, detalhe, fila_nome, atendente, espera, duracao, conversa,
+                 tentativa_em, retorno_em, atendido_depois_em FROM entrada WHERE inicio >= ? AND inicio < ?$fs ORDER BY inicio", array_merge(array($de, $ate), $fp));
+    } elseif ($tipo === 'saida') {
+        list($fs, $fp) = escopo_sql('ramal', 'ramal');
+        $st = q("SELECT inicio, fim, ramal, nome, numero, tipo, tronco, tentativas, resultado, grupo, motivo, causa, sip,
+                 falha_tronco, espera, duracao FROM saida WHERE inicio >= ? AND inicio < ?$fs ORDER BY inicio", array_merge(array($de, $ate), $fp));
+    } else {
+        throw new Exception('tipo inválido');
+    }
+    header('Content-Type: text/csv; charset=utf-8');
+    header('Content-Disposition: attachment; filename="' . $tipo . '_' . substr($de, 0, 10) . '_' . date('Y-m-d', strtotime($ate) - 86400) . '.csv"');
+    $out = fopen('php://output', 'w');
+    fwrite($out, "\xEF\xBB\xBF"); // BOM para o Excel abrir com acentos
+    $primeira = true;
+    while ($r = $st->fetch()) {
+        if ($primeira) { fputcsv($out, array_keys($r), ';'); $primeira = false; }
+        fputcsv($out, $r, ';');
+    }
+    fclose($out);
+}
+
+// ------------------------------------------------------------------ usuarios
+function minha_senha($d) {
+    $atual = isset($d['atual']) ? (string)$d['atual'] : '';
+    $nova = isset($d['nova']) ? (string)$d['nova'] : '';
+    $u = q("SELECT hash FROM usuarios WHERE id = ?", array($_SESSION['uid']))->fetch();
+    if (!$u || !compara(crypt($atual, $u['hash']), $u['hash'])) throw new Exception('Senha atual incorreta.', 400);
+    if (strlen($nova) < 8) throw new Exception('A nova senha precisa de pelo menos 8 caracteres.', 400);
+    q("UPDATE usuarios SET hash = ? WHERE id = ?", array(hash_senha($nova), $_SESSION['uid']));
+    return array('ok' => true);
+}
+
+// lista de filas enviada pelo admin -> "201,202" (so filas que existem); vazio = todas
+function valida_filas($l) {
+    if (!is_array($l)) throw new Exception('Filas inválidas.', 400);
+    $existe = mapa_status('filas');
+    $ok = array();
+    foreach ($l as $f) {
+        $f = (string)$f;
+        if (!isset($existe[$f])) throw new Exception('Fila inexistente: ' . $f, 400);
+        $ok[$f] = true;
+    }
+    $s = implode(',', array_keys($ok));
+    if (strlen($s) > 255) throw new Exception('Filas demais.', 400);
+    return $s;
+}
+
+// filas e abas de um usuario; quem nao e administrador precisa de pelo menos uma fila e uma aba
+function valida_acesso($perfil, $d) {
+    $filas = valida_filas(isset($d['filas']) ? $d['filas'] : array());
+    $l = isset($d['abas']) && is_array($d['abas']) ? $d['abas'] : array();
+    $ok = array();
+    foreach (array_keys(abas_todas()) as $a) if (in_array($a, $l, true)) $ok[] = $a;
+    if ($perfil !== 'admin') {
+        if ($filas === '') throw new Exception('Marque pelo menos uma fila.', 400);
+        if (!$ok) throw new Exception('Marque pelo menos uma tela de acesso.', 400);
+    }
+    return array($filas, $ok ? implode(',', $ok) : implode(',', array_keys(abas_todas())));
+}
+
+function usuarios($f) {
+    if (!eh_admin()) throw new Exception('Somente administradores.', 400);
+    if ($f === 'usuarios') {
+        return array('eu' => $_SESSION['uid'], 'filas' => mapa_status('filas'), 'abas' => abas_todas(), 'lista' => q("SELECT id, login, nome, perfil, filas, abas, ativo, criado, ultimo_acesso
+                     FROM usuarios ORDER BY ativo DESC, nome")->fetchAll());
+    }
+    $d = exige_post_csrf();
+    $id = isset($d['id']) ? (int)$d['id'] : 0;
+    if ($f === 'usuarios_criar') {
+        $login = isset($d['login']) ? trim($d['login']) : '';
+        $nome = isset($d['nome']) ? trim($d['nome']) : '';
+        $perfil = isset($d['perfil']) && $d['perfil'] === 'admin' ? 'admin' : 'usuario';
+        if (!preg_match('/^[a-zA-Z0-9._-]{3,40}$/', $login)) throw new Exception('Login: de 3 a 40 letras, números, ponto, hífen ou sublinhado.', 400);
+        if ($nome === '' || mb_strlen($nome, 'UTF-8') > 80) throw new Exception('Informe o nome (até 80 caracteres).', 400);
+        if (q("SELECT id FROM usuarios WHERE login = ?", array($login))->fetch()) throw new Exception('Esse login já existe.', 400);
+        list($filas, $abas) = valida_acesso($perfil, $d);
+        $escolhida = isset($d['senha']) ? (string)$d['senha'] : '';
+        if ($escolhida !== '' && strlen($escolhida) < 8) throw new Exception('A senha precisa de pelo menos 8 caracteres.', 400);
+        $senha = $escolhida !== '' ? $escolhida : gera_senha();
+        q("INSERT INTO usuarios (login, nome, perfil, filas, abas, hash, criado) VALUES (?, ?, ?, ?, ?, ?, NOW())",
+          array($login, $nome, $perfil, $filas, $abas, hash_senha($senha)));
+        // a senha so volta quando foi gerada pelo painel (a escolhida o admin ja sabe)
+        return array('ok' => true, 'login' => $login, 'senha' => $escolhida !== '' ? null : $senha);
+    }
+    $u = q("SELECT id, login FROM usuarios WHERE id = ?", array($id))->fetch();
+    if (!$u) throw new Exception('Usuário não encontrado.', 400);
+    $proprio = $id === (int)$_SESSION['uid'];
+    if ($f === 'usuarios_senha') {
+        $senha = gera_senha();
+        q("UPDATE usuarios SET hash = ? WHERE id = ?", array(hash_senha($senha), $id));
+        return array('ok' => true, 'login' => $u['login'], 'senha' => $senha);
+    }
+    if ($f === 'usuarios_ativo') {
+        if ($proprio) throw new Exception('Você não pode desativar o próprio acesso.', 400);
+        q("UPDATE usuarios SET ativo = ? WHERE id = ?", array(empty($d['ativo']) ? 0 : 1, $id));
+        return array('ok' => true);
+    }
+    if ($f === 'usuarios_perfil') {
+        if ($proprio) throw new Exception('Você não pode mudar o próprio perfil.', 400);
+        q("UPDATE usuarios SET perfil = ? WHERE id = ?", array(isset($d['perfil']) && $d['perfil'] === 'admin' ? 'admin' : 'usuario', $id));
+        return array('ok' => true);
+    }
+    if ($f === 'usuarios_acesso') {
+        $p = q("SELECT perfil FROM usuarios WHERE id = ?", array($id))->fetch();
+        list($filas, $abas) = valida_acesso($p['perfil'], $d);
+        q("UPDATE usuarios SET filas = ?, abas = ? WHERE id = ?", array($filas, $abas, $id));
+        return array('ok' => true);
+    }
+    if ($f === 'usuarios_nome') {
+        $nome = isset($d['nome']) ? trim($d['nome']) : '';
+        if ($nome === '' || mb_strlen($nome, 'UTF-8') > 80) throw new Exception('Informe o nome (até 80 caracteres).', 400);
+        q("UPDATE usuarios SET nome = ? WHERE id = ?", array($nome, $id));
+        return array('ok' => true);
+    }
+    throw new Exception('função', 400);
+}

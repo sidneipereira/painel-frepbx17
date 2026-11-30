@@ -1,0 +1,15 @@
+; /etc/painel-telefonia/coletor.ini  (root:root, 600)
+; Criado pelo instalar.sh com senhas aleatórias. Este arquivo é só referência.
+; Comentários sempre com ponto e vírgula: o arquivo também é lido pelo PHP (usuario.php).
+[coletor]
+; usuário do MariaDB com escrita no banco "painel" e leitura nas tabelas do FreePBX
+db_usuario=painel_rw
+db_senha=TROQUE
+; DDD da central: número de 8/9 dígitos discado sem DDD recebe este; define "Local" x "Interurbano"
+ddd_local=11
+; chamadas anteriores a esta data não entram no histórico
+inicio_historico=2026-01-01
+; troncos PJSIP são lidos de asterisk.trunks a cada coleta; aqui só nomes extras (ex.: tronco renomeado)
+troncos=
+; números de origem que não contam como chamada (ex.: linha usada por um monitor de linhas)
+origens_ignorar=
