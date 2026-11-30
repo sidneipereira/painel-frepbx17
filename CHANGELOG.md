@@ -1,5 +1,15 @@
 # Histórico de versões
 
+## 1.7.0 — 2026-11-30
+
+- **Registro da fila** passa a se chamar **Detalhamento das filas** e ganha a opção **Ver: por atendente**: uma tabela
+  com cada atendente (ramal, atendidas, repassadas, tempo total, média, maior atendimento, espera média dos
+  clientes, filas e último atendimento) e, clicando num atendente, cada ligação que ele atendeu (data, hora, fila,
+  cliente e DID, ramal, espera, quanto falou, para quem repassou, duração total da ligação e tronco), com CSV.
+- O modo **Discagem fora do padrão** foi retirado da aba Análise (e a função `analise_discagem` do `api.php`). As
+  saídas sem rota continuam aparecendo na aba Saídas.
+- **Ao vivo**: a faixa de status não mostra mais o estado dos troncos (ficam as linhas testadas e o horário da coleta).
+
 ## 1.6.0 — 2026-11-30
 
 **URA no Ao vivo**: um quadro novo, abaixo das filas, para acompanhar o menu de atendimento:

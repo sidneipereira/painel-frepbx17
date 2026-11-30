@@ -102,9 +102,8 @@ Asterisk, que zeram a cada *Apply Config*.
 | `analise_opcoes` | — | filas e troncos que o usuário pode filtrar, primeiro dia com dados |
 | `analise_comp` | `de_a`, `ate_a`, `de_b`, `ate_b`, `fila`, `tronco`, `corte` | o resumo de cada período |
 | `analise_fila` | `de`, `ate`, `fila` | resumo, mapa de calor, faixas de espera, atendentes, série |
-| `analise_registro` | `de`, `ate`, `fila`, `atendente`, `evento` | números, atendentes e eventos do período, até 1500 passagens (as mais recentes) |
+| `analise_registro` | `de`, `ate`, `fila`, `atendente`, `evento` | detalhamento das filas: números, atendentes e eventos do período, resumo por atendente (`por_atendente`: atendidas, repassadas, tempo total, média, maior, espera, filas, última) e até 1500 passagens (as mais recentes), com o total da ligação e o tronco |
 | `analise_ligacoes` | `de`, `ate`, `fila`, `desfecho` (`ATENDIDA`, `TRANSF`, `NAO`), `ramal`, `numero` | números do período, ramais vistos e até 1500 ligações com filas percorridas e trilha |
-| `analise_discagem` | `de`, `ate`, `ramal`, `tipo` | discagens sem rota (`saida.grupo = 'rota'`) com o tipo do erro, o provável número certo e a nova discagem do mesmo ramal para o mesmo número (8 últimos dígitos) em até 15 min; ranking por ramal e por tipo |
 | `analise_tronco` | `de`, `ate`, `tronco` | uma linha por tronco (com o pico de simultâneas) e as séries |
 
 `corte` (`HH:MM`) encerra o último dia de cada período nessa hora. Filtrar por fila recorta as entrantes
