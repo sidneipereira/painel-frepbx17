@@ -1,5 +1,16 @@
 # Histórico de versões
 
+## 1.10.1 — 2026-12-01
+
+**Coletor: chamadas abandonadas na fila sem CDR passam a contar como entrantes.** Quando o cliente desiste na fila,
+alguns Asterisk não gravam o CDR do canal do tronco (só as tentativas de tocar nos ramais). Antes essas chamadas
+apareciam no detalhamento das filas (que vem do `queue_log`), mas faltavam em Entrantes, Filas, Supervisor, SLA e
+**Para retornar**. Agora o coletor cria a entrante a partir do `queue_log` quando a chamada veio de fora (evento
+`DID` ou número com 8+ dígitos), entrou na fila, saiu sem atendimento (`ABANDON`, `EXITWITHTIMEOUT`, `EXITEMPTY`,
+`EXITWITHKEY`) e não tem CDR. Início = criação do canal (uniqueid); tronco = canal da URA no mesmo instante, senão
+o tronco mais usado pela linha. Transferências internas para a fila (têm CDR do canal Local) ficam de fora. Se o
+CDR aparecer depois, a rota normal regrava a mesma chave.
+
 ## 1.10.0 — 2026-12-01
 
 **Ao vivo vira central de monitoramento**, com dois modos (a escolha fica salva no navegador):

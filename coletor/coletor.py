@@ -663,11 +663,116 @@ def trilha_fila(dch, fila, pernas):
         break
     return passos
 
+def saida_sem_atender(ult):
+    """Desfecho de quem saiu da fila sem ser atendido. ult = (ts, fila, agente, evento, d1, d2, d3)."""
+    if ult[3] == 'ABANDON':
+        espera = int(ult[6] or 0) if (ult[6] or '').isdigit() else 0
+        return 'ABANDONO', u'Desistiu após %ds na fila (posição %s)' % (espera, ult[4]), espera
+    if ult[3] == 'EXITWITHTIMEOUT':
+        return 'TIMEOUT', u'Tempo máximo da fila esgotado', int(ult[6] or 0) if (ult[6] or '').isdigit() else 0
+    if ult[3] == 'EXITEMPTY':
+        return 'SEM_ATENDENTE', u'Fila sem atendente disponível', 0
+    return 'OUTRO', u'Saiu da fila por tecla', 0
+
+RX_CANAL_TRONCO = re.compile(r'^(?:PJSIP|SIP)/(.+)-[0-9a-f]+$')
+
+def entradas_sem_cdr(db, filas_nome, desde):
+    """Entrantes que desistiram na fila e ficaram sem CDR: o Asterisk 11 do Issabel nao grava o CDR do cliente
+    que abandona a fila (so as tentativas de tocar nos ramais). A chamada sai do queue_log: veio de fora (evento
+    DID, ou numero do cliente com 8+ digitos: o DID so e registrado desde 30/11), ENTERQUEUE e um fim sem atendimento (ABANDON, EXITWITHTIMEOUT, EXITEMPTY, EXITWITHKEY), e nenhuma
+    linha no CDR com o mesmo uniqueid (transferencia interna para a fila tem CDR do canal Local e fica de fora;
+    atendida sem CDR e ligacao ainda em curso). Se o CDR aparecer depois, a rota normal regrava a mesma chave.
+    Inicio = criacao do canal (o uniqueid e o horario unix); tronco = canal da URA no mesmo instante, senao o
+    tronco mais comum da linha (DID)."""
+    cur = db.cursor()
+    cur.execute("SELECT callid, ts, fila, agente, evento, d1, d2, d3 FROM fila_evento"
+                " WHERE ts >= %s AND callid IN (SELECT callid FROM fila_evento WHERE ts >= %s AND evento = 'ENTERQUEUE')"
+                " ORDER BY ts, id", (desde, desde))
+    ev = {}
+    for c, ts, fila, ag, e, d1, d2, d3 in cur.fetchall():
+        ev.setdefault(c, []).append((ts, fila, ag, e, d1 or '', d2 or '', d3 or ''))
+    limite = datetime.datetime.now() - datetime.timedelta(minutes=2)  # da tempo ao CDR de quem segue para outro destino
+    cand = {}
+    for c, evs in ev.items():
+        nomes = [x[3] for x in evs]
+        if 'ENTERQUEUE' not in nomes or 'CONNECT' in nomes:
+            continue
+        fim = [x for x in evs if x[3] in ('ABANDON', 'EXITWITHTIMEOUT', 'EXITEMPTY', 'EXITWITHKEY')]
+        if not fim or fim[-1][0] > limite:
+            continue
+        try:
+            ini = datetime.datetime.fromtimestamp(int(c.split('.')[0]))
+        except ValueError:
+            continue
+        cand[c] = (ini, evs, fim[-1])
+    if not cand:
+        return 0
+    # quem tem CDR (qualquer canal) fica com a rota normal
+    ids = list(cand.keys())
+    tem_cdr = set()
+    for i in range(0, len(ids), 500):
+        parte = ids[i:i + 500]
+        cur.execute("SELECT DISTINCT uniqueid FROM asteriskcdrdb.cdr WHERE calldate >= %s AND uniqueid IN (" +
+                    ','.join(['%s'] * len(parte)) + ")", [min(v[0] for v in cand.values()) - datetime.timedelta(hours=1)] + parte)
+        tem_cdr.update(r[0] for r in cur.fetchall())
+    # tronco pela linha (DID): o mais usado nos ultimos 40 dias
+    por_linha = {}
+    cur.execute("SELECT linha, tronco, COUNT(*) n FROM entrada WHERE inicio >= NOW() - INTERVAL 40 DAY AND linha <> '' AND tronco <> ''"
+                " GROUP BY linha, tronco ORDER BY n")
+    for linha, tronco, n in cur.fetchall():
+        por_linha[linha] = tronco
+    # canal da URA no mesmo instante (a URA atende assim que a chamada chega)
+    cur.execute("SELECT inicio, canal, origem FROM ura WHERE inicio >= %s AND canal <> ''",
+                (min(v[0] for v in cand.values()) - datetime.timedelta(minutes=5),))
+    uras = cur.fetchall()
+    out = []
+    for c, (ini, evs, ult) in cand.items():
+        if c in tem_cdr:
+            continue
+        entrou = [x for x in evs if x[3] == 'ENTERQUEUE']
+        origem = entrou[0][5]
+        if origem in ORIGENS_IGNORAR:
+            continue
+        dids = [x[4] for x in evs if x[3] == 'DID']
+        if not dids and len(digitos(origem)) < 8:
+            continue  # sem DID e com numero curto: ligacao interna para a fila
+        linha = (dids or [''])[0]
+        canal = ''
+        d8 = digitos(origem)[-8:]
+        for ui, uc, uo in uras:
+            if abs((ui - ini).total_seconds()) <= 5 and (not uo or digitos(uo)[-8:] == d8):
+                canal = uc
+                break
+        m = RX_CANAL_TRONCO.match(canal)
+        tronco = m.group(1) if m else por_linha.get(linha, '')
+        desf, detalhe, espera = saida_sem_atender(ult)
+        fila = ult[1]
+        norm = normaliza(origem) if digitos(origem) else ''
+        dur = max(0, int((ult[0] - ini).total_seconds()))
+        out.append((c, ini, tronco[:32], linha[:50], origem[:40], norm[-8:] if len(norm) >= 8 else '',
+                    desf, detalhe[:80], fila, filas_nome.get(fila, fila)[:40], '', espera, dur, 0,
+                    '', None, '', None, canal[:80]))
+    grava_entradas(cur, out)
+    db.commit()
+    return len(out)
+
+def grava_entradas(cur, out):
+    for i in range(0, len(out), 500):
+        cur.executemany(
+            "INSERT INTO entrada (uniqueid,inicio,tronco,linha,origem,num8,desfecho,detalhe,fila,fila_nome,atendente,espera,duracao,conversa,"
+            "ramal,conversa_atendente,repassada_para,trilha,canal) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
+            " ON DUPLICATE KEY UPDATE inicio=VALUES(inicio),tronco=VALUES(tronco),linha=VALUES(linha),origem=VALUES(origem),"
+            "num8=VALUES(num8),desfecho=VALUES(desfecho),detalhe=VALUES(detalhe),fila=VALUES(fila),fila_nome=VALUES(fila_nome),"
+            "atendente=VALUES(atendente),espera=VALUES(espera),duracao=VALUES(duracao),conversa=VALUES(conversa),"
+            "ramal=VALUES(ramal),conversa_atendente=VALUES(conversa_atendente),repassada_para=VALUES(repassada_para),trilha=VALUES(trilha),canal=VALUES(canal)",
+            out[i:i + 500])
+
 def processa_entradas(st, db, filas_nome, troncos, nomes):
     desde = st.get('entrada_desde') or INICIO_HIST
     cur = db.cursor()
+    n_orf = entradas_sem_cdr(db, filas_nome, desde)
     if not troncos:
-        return 0  # nenhum tronco cadastrado ainda
+        return n_orf  # nenhum tronco cadastrado ainda
     rx = '^PJSIP/(%s)-' % '|'.join(re.escape(t) for t in troncos)
     cur.execute(
         "SELECT uniqueid, calldate, channel, did, src, dcontext, lastapp, duration, billsec, dstchannel"
@@ -681,7 +786,7 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
         if u not in cdr or dur > cdr[u][6]:
             cdr[u] = (cd, ch, did, src, ctx, app, dur, bill, dch or '')
     if not cdr:
-        return 0
+        return n_orf
     ev = {}
     ini_ev = min(v[0] for v in cdr.values()) - datetime.timedelta(hours=1)
     cur.execute("SELECT callid, ts, fila, agente, evento, d1, d2, d3 FROM fila_evento WHERE ts >= %s ORDER BY ts, id", (ini_ev,))
@@ -725,17 +830,8 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
                         para = tr[-1][4]
                 if comp and comp[-1][3] == 'COMPLETECALLER' and conversa <= 5:
                     detalhe = u'Atendida, mas o cliente desligou em até 5s'
-            elif ult[3] == 'ABANDON':
-                desf = 'ABANDONO'
-                espera = int(ult[6] or 0)
-                detalhe = u'Desistiu após %ds na fila (posição %s)' % (espera, ult[4])
-            elif ult[3] == 'EXITWITHTIMEOUT':
-                desf, detalhe = 'TIMEOUT', u'Tempo máximo da fila esgotado'
-                espera = int(ult[6] or 0) if ult[6].isdigit() else 0
-            elif ult[3] == 'EXITEMPTY':
-                desf, detalhe = 'SEM_ATENDENTE', u'Fila sem atendente disponível'
             else:
-                desf, detalhe = 'OUTRO', u'Saiu da fila por tecla'
+                desf, detalhe, espera = saida_sem_atender(ult)
         elif ctx.startswith('ivr-'):
             desf = 'URA'
             if dur <= 2:
@@ -762,19 +858,11 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
         out.append((u, cd, tronco[:32], (did or '')[:50], origem[:40], norm[-8:] if len(norm) >= 8 else '',
                     desf, detalhe[:80], fila, filas_nome.get(fila, fila)[:40], atendente[:80], espera, dur, conversa,
                     ramal[:20], conv_at, para[:20], json.dumps(trilha, separators=(',', ':')) if trilha else None, (ch or '')[:80]))
-    for i in range(0, len(out), 500):
-        cur.executemany(
-            "INSERT INTO entrada (uniqueid,inicio,tronco,linha,origem,num8,desfecho,detalhe,fila,fila_nome,atendente,espera,duracao,conversa,"
-            "ramal,conversa_atendente,repassada_para,trilha,canal) VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)"
-            " ON DUPLICATE KEY UPDATE inicio=VALUES(inicio),tronco=VALUES(tronco),linha=VALUES(linha),origem=VALUES(origem),"
-            "num8=VALUES(num8),desfecho=VALUES(desfecho),detalhe=VALUES(detalhe),fila=VALUES(fila),fila_nome=VALUES(fila_nome),"
-            "atendente=VALUES(atendente),espera=VALUES(espera),duracao=VALUES(duracao),conversa=VALUES(conversa),"
-            "ramal=VALUES(ramal),conversa_atendente=VALUES(conversa_atendente),repassada_para=VALUES(repassada_para),trilha=VALUES(trilha),canal=VALUES(canal)",
-            out[i:i + 500])
+    grava_entradas(cur, out)
     db.commit()
     # na proxima execucao basta reavaliar as ultimas 2 horas
     st['entrada_desde'] = (datetime.datetime.now() - datetime.timedelta(hours=2)).strftime('%Y-%m-%d %H:%M:%S')
-    return len(out)
+    return len(out) + n_orf
 
 def atualiza_retornos(db):
     cur = db.cursor()
