@@ -1,7 +1,7 @@
 <?php
 require '/opt/painel-telefonia/web/lib.php';
 exige_login_pagina();
-$v = '21';
+$v = '23';
 $esc = escopo();
 $nome = $_SESSION['nome'];
 $partes = preg_split('/\s+/', trim($nome));
@@ -41,7 +41,7 @@ $iniciais = mb_strtoupper(mb_substr($partes[0], 0, 1, 'UTF-8') . (count($partes)
 </header>
 
 <main>
-  <?php if (pode('vivo')): ?><section id="aba-vivo" class="aba" hidden></section><?php endif; ?>
+  <?php if (pode('vivo')): ?><section id="aba-vivo" class="aba" hidden><p class="vazio">Carregando…</p></section><?php endif; ?>
   <?php if (pode('filas')): ?><section id="aba-filas" class="aba" hidden></section><?php endif; ?>
   <?php if (pode('entrada')): ?><section id="aba-entrada" class="aba" hidden><div class="lay">
     <aside class="fd-lista lay-menu" aria-label="Período"><div class="fd-rot">Período</div><div class="filtros" data-alvo="entrada"></div></aside>
@@ -87,6 +87,7 @@ $iniciais = mb_strtoupper(mb_substr($partes[0], 0, 1, 'UTF-8') . (count($partes)
 <?php endif; ?>
 <div id="dica" role="tooltip" hidden></div>
 <script src="app.js?v=<?= $v ?>"></script>
+<?php if (pode('vivo')): ?><script src="supervisor.js?v=<?= $v ?>"></script><?php endif; ?>
 <?php if (pode('analise')): ?><script src="analise.js?v=<?= $v ?>"></script><?php endif; ?>
 </body>
 </html>

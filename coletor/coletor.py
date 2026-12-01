@@ -555,9 +555,14 @@ def atualiza_troncos(st, db):
     ja vistos antes (um tronco renomeado continua valendo para o historico com o nome antigo)."""
     cur = db.cursor()
     ativos = []
+    maxchans = {}
     try:
-        cur.execute("SELECT channelid FROM asterisk.trunks WHERE tech = 'pjsip' AND disabled <> 'on' ORDER BY trunkid")
-        ativos = [r[0].strip() for r in cur.fetchall() if r[0] and r[0].strip()]
+        cur.execute("SELECT channelid, maxchans FROM asterisk.trunks WHERE tech = 'pjsip' AND disabled <> 'on' ORDER BY trunkid")
+        for nome, mx in cur.fetchall():
+            if nome and nome.strip():
+                ativos.append(nome.strip())
+                if mx and str(mx).strip().isdigit() and int(mx) > 0:
+                    maxchans[nome.strip()] = int(mx)  # limite de canais do tronco (vazio = sem limite no FreePBX)
     except MySQLdb.Error as ex:
         sys.stderr.write('%s aviso: sem leitura de asterisk.trunks (%r); usando a lista do .ini\n' % (datetime.datetime.now(), ex))
     vistos = st.get('troncos_vistos') or []
@@ -583,7 +588,7 @@ def atualiza_troncos(st, db):
         if not nome or nome.isdigit() or nome in todos or src in ORIGENS_IGNORAR:
             continue
         desconhecidos.append({'canal': canal, 'chamadas': int(n), 'ultima': ult.strftime('%Y-%m-%d %H:%M:%S')})
-    return todos, ativos, desconhecidos
+    return todos, ativos, desconhecidos, maxchans
 
 COLUNAS_ENTRADA = (
     ("ramal", "VARCHAR(20) NOT NULL DEFAULT '' AFTER atendente"),
@@ -842,7 +847,7 @@ def main():
         sys.stderr.write('%s aviso: sem leitura das URAs (%r)\n' % (datetime.datetime.now(), ex))
 
     n_q = processa_queue_log(st, db)
-    troncos, troncos_ativos, desconhecidos = atualiza_troncos(st, db)
+    troncos, troncos_ativos, desconhecidos, maxchans = atualiza_troncos(st, db)
     garante_colunas(st, db)
     corrige_tentativas_sem_status(db)
     n_e = processa_entradas(st, db, filas_nome, troncos, nomes)
@@ -855,7 +860,7 @@ def main():
     status(db, 'ramais', json.dumps(nomes))
     if membros is not None:
         status(db, 'membros', json.dumps(membros))
-    status(db, 'troncos', json.dumps({'entrada': troncos, 'status': troncos_ativos}))
+    status(db, 'troncos', json.dumps({'entrada': troncos, 'status': troncos_ativos, 'maxchans': maxchans}))
     status(db, 'canais_desconhecidos', json.dumps(desconhecidos))
     status(db, 'ultima_coleta','saidas=%d fila=%d entradas=%d ura=%d em %.1fs' % (n_s, n_q, n_e, n_u, time.time() - t0))
     db.close()

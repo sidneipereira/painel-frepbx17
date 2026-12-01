@@ -120,6 +120,27 @@ CREATE TABLE IF NOT EXISTS escuta (
   KEY ix_ts (ts)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
 
+-- configuracoes feitas na tela (limites e metas: chave "lim.<nome>")
+CREATE TABLE IF NOT EXISTS config (
+  k           VARCHAR(60)  NOT NULL PRIMARY KEY,
+  v           VARCHAR(255) NOT NULL,
+  usuario     VARCHAR(40)  NOT NULL DEFAULT '',
+  atualizado  DATETIME     NOT NULL
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+-- chamadas para retornar: encerrar / reabrir feito pelo supervisor (vale para a ultima perdida do numero
+-- ate inicio_ref; uma perdida nova do mesmo numero reabre sozinha)
+CREATE TABLE IF NOT EXISTS retorno_acao (
+  id          BIGINT       NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  num8        VARCHAR(8)   NOT NULL,
+  inicio_ref  DATETIME     NOT NULL,
+  acao        VARCHAR(12)  NOT NULL,              -- ENCERRAR, REABRIR
+  motivo      VARCHAR(120) NOT NULL DEFAULT '',
+  usuario     VARCHAR(40)  NOT NULL,
+  ts          DATETIME     NOT NULL,
+  KEY ix_num8 (num8, inicio_ref)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
 -- cada passagem pela URA (lida do log pelo coletor): teclas digitadas e como saiu do menu
 CREATE TABLE IF NOT EXISTS ura (
   k          VARCHAR(40) NOT NULL PRIMARY KEY,

@@ -11,14 +11,15 @@ só lê os logs do Asterisk, o CDR e o cadastro do FreePBX, e consulta o AMI com
 
 | Aba | Conteúdo |
 |---|---|
-| **Ao vivo** | Estado dos troncos (resposta e registro), chamadas em curso, quem aguarda em cada fila, atendentes livres/em conversa/em pausa, totais do dia e a lista **Para retornar** (perdidas de ontem e hoje sem retorno). |
+| **Ao vivo** | Central de monitoramento em dois modos. **Supervisor**: indicadores com meta e estado (aguardando, SLA, maior espera, disponíveis, ativas), chamadas ativas, filas, desempenho (SLA, ASA, AHT, abandono, transferência; 1/6/12/24 h), chamadas para retornar (pendente, em andamento, retornado, não localizado, encerrado), URA, saúde da telefonia e limites configuráveis. **TV / Wallboard**: indicadores grandes, filas por gravidade e alertas. Fórmulas em [docs/INDICADORES.md](docs/INDICADORES.md). |
 | **Filas** | Uma fila por vez: aguardando agora, equipe, gráfico por hora, nível de serviço, alerta (com som) para espera acima de N minutos. |
 | **Entrantes** | Recebidas por período: atendidas, abandonos, desistência na URA, fora do horário, espera média/mediana/p90, por fila e por atendente, e se cada perdida foi retornada. |
 | **Saídas** | Realizadas por período: motivo de cada falha a partir do `DIALSTATUS`/`HANGUPCAUSE`, tentativas por tronco, por ramal e por tipo (local/interurbano, fixo/móvel). |
 | **Análise** | **Comparar períodos** (hoje × ontem, × mesmo dia da semana passada, semana × semana, mês × mês ou datas livres; até o mesmo horário; média por dia; por fila e por tronco), **Fila** (indicadores, mapa de calor dia da semana × hora, espera em faixas, atendentes com repassadas, motivos), **Detalhamento das filas** (cada passagem pela fila com evento, atendente, ramal, espera, duração e repasse; ou por atendente: atendidas, repassadas, tempo total, média, maior atendimento e espera dos clientes de cada um, e cada ligação que ele atendeu; filtros por atendente e evento; CSV), **Detalhamento das ligações** (recebidas e efetuadas, uma a uma, com filtro por tronco e por sentido: a recebida com o caminho pelas filas, quem atendeu e para quem foi transferida, ramal ou fila, em sequência; a efetuada com o ramal, o número, o tronco, as tentativas e o motivo quando não completou; CSV) e **Troncos** (volume, minutos, tentativas, falhas da operadora e pico de chamadas simultâneas). |
-| **Usuários** | Cadastro de acessos (só administrador), com restrição por fila e por aba, e a auditoria das escutas. |
+| **Usuários** | Cadastro de acessos (só administrador), com restrição por fila e por aba, senha definida pelo administrador, exclusão e a auditoria das escutas. |
 
-Todo número agregado é clicável e abre a lista das chamadas que o compõem. Entrantes e saídas exportam CSV.
+Todo número agregado é clicável e abre a lista das chamadas que o compõem. As tabelas ordenam pelo título da coluna.
+Entrantes e saídas exportam CSV.
 Tema claro e escuro.
 
 ## Telas
@@ -151,12 +152,12 @@ coletor/coletor.py      coletor incremental (logs + CDR -> banco)
 sql/schema.sql          tabelas do banco "painel"
 cli/usuario.php         cadastro de usuários pela linha de comando
 web/lib/lib.php         sessão, login, permissões, cliente AMI (fica fora da pasta pública)
-web/public/             páginas, API JSON, JS (app.js, analise.js) e CSS, sem dependências externas
+web/public/             páginas, API JSON, JS (app.js, supervisor.js, analise.js) e CSS, sem dependências externas
 config/*.ini.example    modelos da configuração (a escuta acrescenta escuta_ami_* ao painel.ini)
 instalar.sh             instala/atualiza
 ativar-escuta.sh        liga/desliga a escuta de ligações (usuário próprio do AMI)
 desinstalar.sh          remove
-docs/                   arquitetura, segurança e as imagens das telas
+docs/                   arquitetura, segurança, indicadores (fórmulas) e as imagens das telas
 ```
 
 ## Limitações conhecidas
@@ -167,6 +168,8 @@ docs/                   arquitetura, segurança e as imagens das telas
   (`macro-user-callerid`, `trunk-dial-with-exten`); dialplan muito customizado pode exigir ajuste nas
   expressões regulares do coletor.
 - O PJSIP não grava a resposta SIP no log: o motivo vem do `HANGUPCAUSE`.
+- Perda de pacotes e jitter não são medidos (exigiriam permissão de comando no AMI); a ocupação é só a do
+  momento (o FreePBX não registra o tempo logado de membros fixos) e o AHT é só o tempo de conversa.
 
 ## Contribuindo
 

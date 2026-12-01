@@ -596,7 +596,7 @@
     // cartao que filtra a lista pelo evento
     var porAt = st.registro.ver === 'atend';
     var T = function (rot, val, det, ev, cls) {
-      return ev && !porAt && val !== '0' ? '<button class="tile' + (cls ? ' ' + cls : '') + '" data-an-reg-ev="' + esc(ev) + '"><span class="rot">' + esc(rot) + '</span><span class="val">' + val +
+      return ev && !porAt && val !== '0' ? '<button class="tile' + (cls ? ' ' + cls : '') + '" data-an-reg-ev="' + esc(ev) + '"><span class="rot">' + P.marcaTile(cls) + esc(rot) + '</span><span class="val">' + val +
         '</span><span class="det">' + (det || '&nbsp;') + '</span><span class="ver">Ver na lista ›</span></button>' : P.tileEstatico(rot, val, det, cls);
     };
     h += '<div class="tiles">';
@@ -730,7 +730,7 @@
       (d.ate === OP.hoje ? '<span class="mudo">atualiza sozinho a cada minuto</span>' : '') + '</div>' + avisoHistorico([['o período', d.de]]);
     // tile clicavel: filtra a lista pelo sentido (E/S) e pelo resultado
     var T = function (rot, val, det, sent, f, cls) {
-      return f !== null && val !== '0' ? '<button class="tile' + (cls ? ' ' + cls : '') + '" data-an-lig-desf="' + f + '" data-an-lig-sent="' + sent + '"><span class="rot">' + esc(rot) + '</span><span class="val">' + val +
+      return f !== null && val !== '0' ? '<button class="tile' + (cls ? ' ' + cls : '') + '" data-an-lig-desf="' + f + '" data-an-lig-sent="' + sent + '"><span class="rot">' + P.marcaTile(cls) + esc(rot) + '</span><span class="val">' + val +
         '</span><span class="det">' + (det || '&nbsp;') + '</span><span class="ver">Ver na lista ›</span></button>' : P.tileEstatico(rot, val, det, cls);
     };
     var porDia = function (x) { return d.dias > 1 ? fmtN(x / d.dias) + ' por dia em média' : 'no dia'; };

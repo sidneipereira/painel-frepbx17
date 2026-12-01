@@ -83,7 +83,9 @@ my -e "GRANT ALL ON painel.* TO 'painel_rw'@'localhost';
        GRANT SELECT ON painel.* TO 'painel_web'@'localhost';
        GRANT INSERT ON painel.login_falha TO 'painel_web'@'localhost';
        GRANT INSERT ON painel.escuta TO 'painel_web'@'localhost';
-       GRANT INSERT, UPDATE ON painel.usuarios TO 'painel_web'@'localhost';
+       GRANT INSERT, UPDATE ON painel.config TO 'painel_web'@'localhost';
+       GRANT INSERT ON painel.retorno_acao TO 'painel_web'@'localhost';
+       GRANT INSERT, UPDATE, DELETE ON painel.usuarios TO 'painel_web'@'localhost';
        FLUSH PRIVILEGES;"
 
 # ---- usuário do AMI só de consulta, restrito ao próprio servidor

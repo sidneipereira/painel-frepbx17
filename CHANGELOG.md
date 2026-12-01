@@ -1,5 +1,39 @@
 # Histórico de versões
 
+## 1.10.0 — 2026-12-01
+
+**Ao vivo vira central de monitoramento**, com dois modos (a escolha fica salva no navegador):
+
+- **Supervisor**: menu lateral (Supervisor, TV / Wallboard, Chamadas ativas, Filas, Desempenho, Para retornar, URA,
+  Saúde da telefonia, Limites e metas) e filtros por fila, atendente e telefone.
+  - **Indicadores do topo**: chamadas aguardando, SLA de hoje (com a variação sobre ontem até o mesmo horário), maior
+    espera, atendentes disponíveis e chamadas ativas, cada um com meta, barra, estado (ícone e texto) e explicação.
+  - **Chamadas ativas**: número, contato, atendente, fila, tempo, espera antes do atendimento (do `queue_log`), tronco
+    e status; chamada longa destacada.
+  - **Filas**: aguardando, livres, ocupados, online, atendidas, abandonos (e taxa), SLA, espera média e maior espera;
+    a fila só ganha cor quando precisa de atenção, com o motivo no tooltip.
+  - **Desempenho** (1 h, 6 h, 12 h, 24 h): SLA, ASA, AHT, abandono, transferência e ocupação agora, gráficos de
+    recebidas/atendidas/abandonadas e de tempo médio, anel do SLA e a tabela.
+  - **Chamadas para retornar**: Pendente, Em andamento, Retornado, Não localizado e Encerrado, com tentativas e
+    responsável; o supervisor encerra (com confirmação) e reabre.
+  - **URA**: separa quem foi transferido para fila de quem desligou na URA.
+  - **Saúde da telefonia**: Asterisk, troncos (qualify, latência, canais em uso ÷ limite), registros, ramais
+    registrados e atraso do coletor. Perda de pacotes e jitter aparecem como **Não integrado**.
+  - **Limites e metas** (administrador): todos os limites de cor/alerta e o SLA, gravados no banco.
+- **TV / Wallboard**: indicadores grandes, filas ordenadas pela gravidade, alertas e relógio; tela cheia; Esc sai.
+- Fórmulas e dependências de dados em `docs/INDICADORES.md`.
+
+**Mesmo padrão em todas as telas**: cartões de indicador com faixa e ícone de estado, tabelas ordenáveis pelo título
+da coluna e filtros da Análise no mesmo formato.
+
+**Usuários**: o administrador pode **definir a senha** de um usuário (ou gerar uma) e **excluir** um usuário
+(com confirmação; não exclui a si mesmo nem o único administrador ativo).
+
+Banco e instalador: tabelas novas `config` e `retorno_acao`; `painel_web` ganha `INSERT, UPDATE` em `config`,
+`INSERT` em `retorno_acao` e `DELETE` em `usuarios`. O coletor grava o limite de canais (`maxchans`) de cada tronco.
+API nova: `desempenho`, `retornos`, `retorno_acao`, `limites_salvar`, `usuarios_excluir`; `usuarios_senha` aceita
+a senha escolhida.
+
 ## 1.9.0 — 2026-11-30
 
 - **Análise · Detalhamento das ligações**: o filtro **Fila** foi trocado por **Tronco**, e a lista passa a mostrar as

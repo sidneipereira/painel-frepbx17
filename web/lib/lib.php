@@ -72,6 +72,44 @@ function pode($aba) {
     return in_array($aba, $l, true);
 }
 
+// Limites e metas do painel (cores de alerta, SLA). Valor padrao aqui; o administrador muda na tela
+// (Ao vivo > Limites e metas), gravado na tabela config com a chave "lim.<nome>".
+// nome => array(padrao, rotulo, unidade, minimo, maximo, explicacao)
+function limites_def() {
+    return array(
+        'sla_segundos'           => array(60, 'Tempo do SLA', 's', 5, 900, 'Atendida dentro do SLA = atendida na fila com espera até este tempo.'),
+        'sla_meta'               => array(80, 'Meta do SLA', '%', 1, 100, 'SLA igual ou acima da meta fica normal (verde).'),
+        'sla_critico'            => array(70, 'SLA crítico abaixo de', '%', 0, 100, 'Entre este valor e a meta: atenção (amarelo). Abaixo: crítico (vermelho).'),
+        'sla_ignorar_abandono_s' => array(0, 'Ignorar abandonos até', 's', 0, 60, 'Abandonos com espera menor que isto não entram na conta do SLA nem da taxa de abandono (0 = contar todos).'),
+        'amostra_minima'         => array(5, 'Mínimo de chamadas para SLA e abandono', 'chamadas', 1, 100, 'Com menos chamadas que isto o SLA e o abandono aparecem, mas não geram alerta.'),
+        'aguardando_atencao'     => array(3, 'Aguardando: atenção a partir de', 'chamadas', 1, 100, 'Chamadas na fila ao mesmo tempo.'),
+        'aguardando_critico'     => array(6, 'Aguardando: crítico a partir de', 'chamadas', 1, 200, ''),
+        'espera_atencao_s'       => array(60, 'Espera: atenção a partir de', 's', 5, 3600, 'Tempo de quem está aguardando agora.'),
+        'espera_critico_s'       => array(120, 'Espera: crítico a partir de', 's', 10, 7200, ''),
+        'abandono_atencao'       => array(5, 'Abandono: atenção a partir de', '%', 0, 100, 'Abandonos ÷ chamadas que entraram em fila (hoje).'),
+        'abandono_critico'       => array(10, 'Abandono: crítico a partir de', '%', 0, 100, ''),
+        'conversa_longa_s'       => array(1800, 'Chamada longa a partir de', 's', 60, 14400, 'Chamada ativa com conversa acima disto aparece destacada.'),
+        'latencia_atencao_ms'    => array(150, 'Latência do tronco: atenção a partir de', 'ms', 10, 5000, 'Tempo de resposta do tronco medido pelo Asterisk (qualify).'),
+        'latencia_critico_ms'    => array(400, 'Latência do tronco: crítico a partir de', 'ms', 20, 10000, ''),
+        'coletor_atraso_min'     => array(5, 'Histórico atrasado a partir de', 'min', 2, 120, 'Tempo sem coleta do histórico (cron do coletor) para virar atenção; o dobro vira crítico.'),
+    );
+}
+function limites() {
+    static $v = null;
+    if ($v !== null) return $v;
+    $v = array();
+    foreach (limites_def() as $k => $d) $v[$k] = $d[0];
+    try {
+        foreach (q("SELECT k, v FROM config WHERE k LIKE 'lim.%'") as $r) {
+            $k = substr($r['k'], 4);
+            if (isset($v[$k]) && is_numeric($r['v'])) $v[$k] = 0 + $r['v'];
+        }
+    } catch (Exception $e) {
+        // tabela config ainda nao criada: valem os padroes
+    }
+    return $v;
+}
+
 function mapa_status($k) {
     $r = q("SELECT v FROM coletor_status WHERE k = ?", array($k))->fetch();
     $m = $r ? json_decode($r['v'], true) : null;
