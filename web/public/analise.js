@@ -65,6 +65,18 @@
   function fmtP(v) { return v == null ? '—' : v.toLocaleString('pt-BR', { minimumFractionDigits: 1, maximumFractionDigits: 1 }) + '%'; }
   function fmt(v, tipo) { return tipo === 'p' ? fmtP(v) : tipo === 'd' ? (v == null ? '—' : dur(v)) : fmtN(v); }
   function taxa(a, b) { return +b ? 100 * a / b : null; }
+  // transferencia por atendente: so as chamadas fora das filas que transferem por funcao (ex.: triagem); cor pelos limites
+  // de Limites e metas (meta ate X% e o proprio X ainda e normal). Atendente so com chamadas dessas filas: sem meta.
+  function transfAtendente(r, lim) {
+    var at = +r.at_meta, rep = +r.rep_meta, tot = +r.repassadas;
+    var bruto = tot ? n(tot) + ' <small class="mudo">' + fmtP(taxa(tot, +r.atendidas)) + '</small>' : '<span class="mudo">0</span>';
+    if (!lim || r.at_meta == null) return bruto;
+    if (!at) return bruto + ' <small class="mudo" title="Só atendeu chamadas de filas que transferem por função (' + esc(lim.excluir) + '): fora da meta.">sem meta</small>';
+    var v = taxa(rep, at), nv = at < +lim.amostra ? 'ok' : v > +lim.critico ? 'critico' : v > +lim.atencao ? 'alerta' : 'ok';
+    var cor = '<b class="sv-txt-' + nv + '" title="Transferidas ÷ atendidas, sem as filas que transferem por função. Meta até ' + lim.atencao + '%.">' + fmtP(v) + '</b>';
+    if (at === +r.atendidas) return (tot ? n(tot) : '0') + ' ' + cor; // todas as chamadas dele contam para a meta
+    return bruto + ' <small class="mudo" title="Sem as chamadas das filas ' + esc(lim.excluir) + '">· na meta</small> ' + cor;
+  }
   // variação de A em relação a B; melhor = 'mais' | 'menos' | '' (só volume)
   function variacao(a, b, tipo, melhor) {
     if (a == null || b == null) return '<span class="var neutro">—</span>';
@@ -322,7 +334,8 @@
       { g: 'Chamadas recebidas' },
       { t: 'Recebidas', soma: 1, v: function (R) { return +R.e.total; }, det: ['entrada', {}] },
       { t: 'Atendidas', soma: 1, bom: 'mais', v: function (R) { return +R.e.atendidas; }, det: ['entrada', { desfecho: 'ATENDIDA' }] },
-      { t: 'Taxa de atendimento', tipo: 'p', bom: 'mais', v: function (R) { return taxa(+R.e.atendidas, +R.e.total); } },
+      { t: 'Atendidas ÷ recebidas (inclui URA e fora do horário)', tipo: 'p', bom: 'mais', v: function (R) { return taxa(+R.e.atendidas, +R.e.total); } },
+      { t: 'Taxa de atendimento (filas)', tipo: 'p', bom: 'mais', v: function (R) { return taxa(+R.e.atendidas_fila, +R.e.em_fila - (+R.e.aband_curtos_fila || 0)); } },
       { t: 'Não atendidas', soma: 1, bom: 'menos', v: function (R) { return R.e.total - R.e.atendidas; }, det: ['entrada', { perdidas: '1' }] },
       { t: 'Abandonaram na fila', soma: 1, bom: 'menos', v: function (R) { return +R.e.abandonos; }, det: ['entrada', { desfecho: 'ABANDONO' }] },
       { t: 'Fila esgotou ou sem atendente', soma: 1, bom: 'menos', v: function (R) { return +R.e.sem_atendente; }, det: ['entrada', { desfecho: 'TIMEOUT|SEM_ATENDENTE' }] },
@@ -330,7 +343,7 @@
       OP.restrito ? null : { t: 'Fora do horário', soma: 1, v: function (R) { return +R.e.fora_horario; }, det: ['entrada', { desfecho: 'FORA_HORARIO' }] },
       { t: 'Espera média até atender', tipo: 'd', bom: 'menos', v: function (R) { return R.e.espera_media; } },
       { t: '90% atendidas em até', tipo: 'd', bom: 'menos', v: function (R) { return R.e.espera_p90; } },
-      { t: 'Atendidas em até 60s (nível de serviço)', tipo: 'p', bom: 'mais', v: function (R) { return taxa(+R.e.ate60, +R.e.atendidas_fila); } },
+      { t: 'Nível de serviço (atendidas no prazo do SLA ÷ elegíveis)', tipo: 'p', bom: 'mais', v: function (R) { return taxa(+R.e.no_sla, +R.e.em_fila - (+R.e.aband_curtos_fila || 0)); } },
       { t: 'Espera de quem abandonou', tipo: 'd', v: function (R) { return R.e.espera_abandono; } },
       { t: 'Conversa média', tipo: 'd', v: function (R) { return R.e.conversa_media; } },
       { t: 'Tempo total em conversa', tipo: 'd', soma: 1, v: function (R) { return +R.e.conversa_total; } },
@@ -340,10 +353,10 @@
       { t: 'Realizadas', soma: 1, v: function (R) { return +R.s.total; }, det: ['saida', {}] },
       { t: 'Completadas', soma: 1, bom: 'mais', v: function (R) { return +R.s.completadas; }, det: ['saida', { resultado: 'COMPLETADA' }] },
       { t: 'Taxa de completamento', tipo: 'p', bom: 'mais', v: function (R) { return taxa(+R.s.completadas, +R.s.total); } },
-      { t: 'Não completadas · destino', soma: 1, v: function (R) { return +R.s.destino; }, det: ['saida', { resultado: NC, grupo: 'destino' }] },
-      { t: 'Não completadas · ramal desligou', soma: 1, bom: 'menos', v: function (R) { return +R.s.ramal; }, det: ['saida', { resultado: NC, grupo: 'ramal' }] },
-      { t: 'Não completadas · número / sem rota', soma: 1, bom: 'menos', v: function (R) { return +R.s.numero; }, det: ['saida', { resultado: NC, grupo: 'numero|rota' }] },
-      { t: 'Não completadas · operadora / tronco', soma: 1, bom: 'menos', v: function (R) { return +R.s.rede; }, det: ['saida', { resultado: NC, grupo: 'rede' }] },
+      { t: 'Não completadas · cliente', soma: 1, v: function (R) { return +R.s.destino; }, det: ['saida', { resultado: NC, grupo: 'destino' }] },
+      { t: 'Não completadas · atendente desistiu cedo', soma: 1, bom: 'menos', v: function (R) { return +R.s.ramal; }, det: ['saida', { resultado: NC, grupo: 'ramal' }] },
+      { t: 'Não completadas · número inválido / erro de discagem', soma: 1, bom: 'menos', v: function (R) { return +R.s.numero; }, det: ['saida', { resultado: NC, grupo: 'numero|rota' }] },
+      { t: 'Não completadas · operadora', soma: 1, bom: 'menos', v: function (R) { return +R.s.rede; }, det: ['saida', { resultado: NC, grupo: 'rede' }] },
       { t: 'Duração média (completadas)', tipo: 'd', v: function (R) { return R.s.duracao_media; } },
       { t: 'Tempo total falado', tipo: 'd', soma: 1, v: function (R) { return +R.s.duracao_total; } }
     ].filter(Boolean);
@@ -478,7 +491,8 @@
       P.tileDet('Atendidas', n(at), fmtP(taxa(at, tot)) + ' das recebidas', '', D('Atendidas', { desfecho: 'ATENDIDA' })) +
       P.tileDet('Não atendidas', n(perd), n(e.abandonos) + ' abandonos · ' + n(e.sem_atendente) + ' sem atendente/esgotou', perd ? 'ruim' : '', D('Não atendidas', { perdidas: '1' })) +
       P.tileEstatico('Espera até atender', dur(e.espera_media), '90% em até ' + dur(e.espera_p90)) +
-      P.tileEstatico('Nível de serviço', fmtP(taxa(+e.ate60, +e.atendidas_fila)), 'atendidas em até 60s') +
+      P.tileEstatico('Nível de serviço', fmtP(taxa(+e.no_sla, +e.em_fila - (+e.aband_curtos_fila || 0))), 'atendidas em até ' + d.sla_segundos + ' s ÷ elegíveis') +
+      P.tileEstatico('Taxa de atendimento', fmtP(taxa(+e.atendidas_fila, +e.em_fila - (+e.aband_curtos_fila || 0))), 'atendidas ÷ elegíveis nas filas') +
       P.tileEstatico('Conversa média', dur(e.conversa_media), 'total ' + dur(e.conversa_total)) +
       P.tileDet('Sem retorno', n(e.sem_retorno), n(e.retornadas) + ' perdidas foram retornadas', +e.sem_retorno ? 'atencao' : '', D('Perdidas sem retorno', { perdidas: '1', sem_retorno: '1' })) +
       '</div>';
@@ -511,7 +525,7 @@
     var atend = tabela([
       { t: 'Atendente', v: function (r) { return esc(r.atendente) + (r.ramal ? ' <small class="mudo">' + esc(r.ramal) + '</small>' : ''); } },
       { t: 'Atendidas', n: 1, v: function (r) { return lk(n(r.atendidas), D('Atendidas por ' + r.atendente, { atendente: r.atendente, desfecho: 'ATENDIDA' })) + ' <span class="mudo">' + fmtP(taxa(+r.atendidas, at)) + '</span>'; } },
-      { t: 'Repassadas', n: 1, v: function (r) { return +r.repassadas ? n(r.repassadas) + ' <span class="mudo">' + fmtP(taxa(+r.repassadas, +r.atendidas)) + '</span>' : '<span class="mudo">0</span>'; } },
+      { t: 'Repassadas', n: 1, v: function (r) { return transfAtendente(r, d.lim_transf); } },
       { t: 'Espera média', n: 1, v: function (r) { return dur(r.espera_media); } },
       { t: 'Conversa média', n: 1, v: function (r) { return dur(r.conversa_media); } },
       { t: 'Tempo em conversa', n: 1, v: function (r) { return dur(r.conversa_total); } },
@@ -647,7 +661,7 @@
       { t: 'Atendente', v: function (r) { return '<button type="button" class="link" data-an-reg-ag="' + esc(r.atendente) + '">' + (r.atendente === ag ? '<b>' + esc(r.atendente) + '</b>' : esc(r.atendente)) + '</button>'; } },
       { t: 'Ramal', v: function (r) { return '<span class="mudo">' + esc(r.ramal) + '</span>'; } },
       { t: 'Atendidas', n: 1, v: function (r) { return n(r.atendidas); } },
-      { t: 'Repassadas', n: 1, v: function (r) { return r.repassadas ? n(r.repassadas) + ' <small class="mudo">' + fmtP(taxa(r.repassadas, r.atendidas)) + '</small>' : '<span class="mudo">0</span>'; } },
+      { t: 'Repassadas', n: 1, v: function (r) { return transfAtendente(r, d.lim_transf); } },
       { t: 'Tempo total', n: 1, v: function (r) { return dur(r.tempo_total); } },
       { t: 'Média', n: 1, v: function (r) { return r.media == null ? '—' : dur(r.media); } },
       { t: 'Maior', n: 1, v: function (r) { return r.maior == null ? '—' : dur(r.maior); } },

@@ -60,38 +60,59 @@ function logado() {
     return true;
 }
 
+// Perfis: Administrador (tudo), Supervisor (ve as telas e filas marcadas, escuta/ve tela se marcado, muda os alertas
+// das filas dele e marca retornos) e Usuario (so visualiza as telas e filas marcadas).
+function perfis() { return array('admin' => 'Administrador', 'supervisor' => 'Supervisor', 'usuario' => 'Usuário'); }
+function perfil_valido($p) { return isset($p) && is_string($p) && array_key_exists($p, perfis()) ? $p : 'usuario'; }
 function eh_admin() { return isset($_SESSION['perfil']) && $_SESSION['perfil'] === 'admin'; }
+function eh_supervisor() { return isset($_SESSION['perfil']) && $_SESSION['perfil'] === 'supervisor'; }
+// pode mudar alguma coisa (alertas das suas filas, retornos, caminho do tvnviewer); o Usuario so visualiza
+function pode_configurar() { return eh_admin() || eh_supervisor(); }
 
 // abas do painel e o que cada usuario pode abrir (administrador abre tudo)
-function abas_todas() { return array('vivo' => 'Ao vivo', 'filas' => 'Filas', 'entrada' => 'Entrantes', 'saida' => 'Saídas', 'analise' => 'Análise'); }
+function abas_todas() { return array('vivo' => 'Ao vivo', 'filas' => 'Filas', 'ramais' => 'Ramais (no Ao vivo)', 'entrada' => 'Entrantes', 'saida' => 'Saídas', 'analise' => 'Análise'); }
 // permissoes que nao sao abas (marcadas junto com as telas, no mesmo campo usuarios.abas)
 function permissoes_extras() { return array('escuta' => 'Escutar ligações (auditoria)'); }
 function pode($aba) {
     if (eh_admin()) return true;
+    if ($aba === 'escuta' && !eh_supervisor()) return false;   // escuta e ver tela: nunca para o Usuario
     $l = isset($_SESSION['abas']) ? explode(',', $_SESSION['abas']) : array();
     return in_array($aba, $l, true);
 }
 
 // Limites e metas do painel (cores de alerta, SLA). Valor padrao aqui; o administrador muda na tela
 // (Ao vivo > Limites e metas), gravado na tabela config com a chave "lim.<nome>".
-// nome => array(padrao, rotulo, unidade, minimo, maximo, explicacao)
+// nome => array(padrao, rotulo, unidade, minimo, maximo, explicacao, grupo)
+// unidade 'filas' = lista de codigos de fila separados por virgula (texto, sem minimo/maximo)
+// Comparacao: limites 'acima de' contam so o que passa do valor; 'a partir de' contam o proprio valor. Ver docs/INDICADORES.md.
+// grupo: comum (vale igual para Dashboard, Filas e modo TV), dashboard (Ao vivo), ramais (aba Ramais)
 function limites_def() {
     return array(
-        'sla_segundos'           => array(60, 'Tempo do SLA', 's', 5, 900, 'Atendida dentro do SLA = atendida na fila com espera até este tempo.'),
-        'sla_meta'               => array(80, 'Meta do SLA', '%', 1, 100, 'SLA igual ou acima da meta fica normal (verde).'),
-        'sla_critico'            => array(70, 'SLA crítico abaixo de', '%', 0, 100, 'Entre este valor e a meta: atenção (amarelo). Abaixo: crítico (vermelho).'),
-        'sla_ignorar_abandono_s' => array(0, 'Ignorar abandonos até', 's', 0, 60, 'Abandonos com espera menor que isto não entram na conta do SLA nem da taxa de abandono (0 = contar todos).'),
-        'amostra_minima'         => array(5, 'Mínimo de chamadas para SLA e abandono', 'chamadas', 1, 100, 'Com menos chamadas que isto o SLA e o abandono aparecem, mas não geram alerta.'),
-        'aguardando_atencao'     => array(3, 'Aguardando: atenção a partir de', 'chamadas', 1, 100, 'Chamadas na fila ao mesmo tempo.'),
-        'aguardando_critico'     => array(6, 'Aguardando: crítico a partir de', 'chamadas', 1, 200, ''),
-        'espera_atencao_s'       => array(60, 'Espera: atenção a partir de', 's', 5, 3600, 'Tempo de quem está aguardando agora.'),
-        'espera_critico_s'       => array(120, 'Espera: crítico a partir de', 's', 10, 7200, ''),
-        'abandono_atencao'       => array(5, 'Abandono: atenção a partir de', '%', 0, 100, 'Abandonos ÷ chamadas que entraram em fila (hoje).'),
-        'abandono_critico'       => array(10, 'Abandono: crítico a partir de', '%', 0, 100, ''),
-        'conversa_longa_s'       => array(1800, 'Chamada longa a partir de', 's', 60, 14400, 'Chamada ativa com conversa acima disto aparece destacada.'),
-        'latencia_atencao_ms'    => array(150, 'Latência do tronco: atenção a partir de', 'ms', 10, 5000, 'Tempo de resposta do tronco medido pelo Asterisk (qualify).'),
-        'latencia_critico_ms'    => array(400, 'Latência do tronco: crítico a partir de', 'ms', 20, 10000, ''),
-        'coletor_atraso_min'     => array(5, 'Histórico atrasado a partir de', 'min', 2, 120, 'Tempo sem coleta do histórico (cron do coletor) para virar atenção; o dobro vira crítico.'),
+        'sla_segundos'           => array(30, 'Nível de serviço: tempo', 's', 5, 900, 'Atendida no prazo = atendida na fila com espera até este tempo. Vale para o SLA de todas as telas (Ao vivo, Filas, Entrantes e Análise).', 'comum'),
+        'sla_meta'               => array(80, 'Nível de serviço: meta', '%', 1, 100, 'Atendidas no prazo ÷ elegíveis. Igual ou acima da meta: normal (verde).', 'comum'),
+        'sla_critico'            => array(70, 'Nível de serviço: crítico abaixo de', '%', 0, 100, 'Entre este valor e a meta: atenção (amarelo). Abaixo: crítico (vermelho).', 'comum'),
+        'sla_ignorar_abandono_s' => array(5, 'Abandono curto: ignorar até', 's', 0, 60, 'Abandonos com espera menor que isto saem da base (elegíveis = oferecidas − abandonos curtos) do nível de serviço, da taxa de atendimento e da taxa de abandono (0 = contar todos).', 'comum'),
+        'amostra_minima'         => array(10, 'Mínimo de chamadas para alertar', 'chamadas', 1, 100, 'Com menos chamadas elegíveis que isto, as taxas e médias aparecem, mas não ficam amarelas nem vermelhas.', 'comum'),
+        'aguardando_atencao'     => array(3, 'Aguardando: atenção a partir de', 'chamadas', 1, 100, 'Chamadas na fila ao mesmo tempo.', 'comum'),
+        'aguardando_critico'     => array(6, 'Aguardando: crítico a partir de', 'chamadas', 1, 200, '', 'comum'),
+        'espera_atencao_s'       => array(30, 'Espera agora: atenção a partir de', 's', 5, 3600, 'Tempo de quem está aguardando na fila neste momento (cor ao vivo e aviso sonoro).', 'comum'),
+        'espera_critico_s'       => array(60, 'Espera agora: crítico a partir de', 's', 10, 7200, 'Também é o limite de alerta por chamada da aba Filas.', 'comum'),
+        'atendimento_meta'       => array(95, 'Taxa de atendimento: meta', '%', 1, 100, 'Atendidas ÷ elegíveis (oferecidas na fila − abandonos curtos). Igual ou acima da meta: normal.', 'comum'),
+        'atendimento_critico'    => array(90, 'Taxa de atendimento: crítico abaixo de', '%', 0, 100, 'Entre este valor e a meta: atenção.', 'comum'),
+        'abandono_atencao'       => array(5, 'Abandono: atenção acima de', '%', 0, 100, 'Abandonos (sem os curtos) ÷ elegíveis. Até este valor: normal; acima: atenção.', 'comum'),
+        'abandono_critico'       => array(10, 'Abandono: crítico acima de', '%', 0, 100, '', 'comum'),
+        'asa_atencao_s'          => array(30, 'Espera média (ASA): atenção acima de', 's', 1, 3600, 'Soma da espera das atendidas na fila ÷ atendidas na fila.', 'comum'),
+        'asa_critico_s'          => array(60, 'Espera média (ASA): crítico acima de', 's', 1, 7200, '', 'comum'),
+        'transf_atencao'         => array(10, 'Transferência: atenção acima de', '%', 0, 100, 'Atendidas que o atendente transferiu ÷ atendidas, sem as filas da lista abaixo.', 'comum'),
+        'transf_critico'         => array(20, 'Transferência: crítico acima de', '%', 0, 100, '', 'comum'),
+        'transf_filas_excluir'   => array('200', 'Filas fora da meta de transferência', 'filas', '', '', 'Códigos das filas que transferem por função (ex.: Triagem = 200), separados por vírgula. As chamadas delas não entram na taxa de transferência nem na dos seus atendentes.', 'comum'),
+        'conversa_longa_s'       => array(1800, 'Chamada longa a partir de', 's', 60, 14400, 'Chamada ativa com conversa acima disto aparece destacada.', 'dashboard'),
+        'latencia_atencao_ms'    => array(150, 'Latência do tronco: atenção a partir de', 'ms', 10, 5000, 'Tempo de resposta do tronco medido pelo Asterisk (qualify).', 'dashboard'),
+        'latencia_critico_ms'    => array(400, 'Latência do tronco: crítico a partir de', 'ms', 20, 10000, '', 'dashboard'),
+        'ramal_livre_atencao_min' => array(5, 'Ramal livre sem ligação: laranja a partir de', 'min', 1, 240, 'Ao vivo > Ramais: cartão laranja quando o ramal está livre há este tempo sem nenhuma ligação (recebida ou efetuada).', 'ramais'),
+        'ramal_falando_critico_min' => array(30, 'Ramal em ligação: vermelho piscando a partir de', 'min', 1, 480, 'Ao vivo > Ramais: cartão vermelho piscando quando a ligação em curso no ramal passa deste tempo.', 'ramais'),
+        'som_repetir_s'          => array(30, 'Aviso sonoro: repetir a cada', 's', 0, 600, 'Enquanto o limite de aguardando ou de espera continuar estourado, o som toca de novo a cada este tempo (0 = só quando o nível sobe). O som é ligado em cada computador, no botão Aviso sonoro.', 'comum'),
+        'coletor_atraso_min'     => array(5, 'Histórico atrasado a partir de', 'min', 2, 120, 'Tempo sem coleta do histórico (cron do coletor) para virar atenção; o dobro vira crítico.', 'dashboard'),
     );
 }
 function limites() {
@@ -102,12 +123,63 @@ function limites() {
     try {
         foreach (q("SELECT k, v FROM config WHERE k LIKE 'lim.%'") as $r) {
             $k = substr($r['k'], 4);
-            if (isset($v[$k]) && is_numeric($r['v'])) $v[$k] = 0 + $r['v'];
+            if (!isset($v[$k])) continue;
+            if (is_string($v[$k])) $v[$k] = lista_filas($r['v']);
+            elseif (is_numeric($r['v'])) $v[$k] = 0 + $r['v'];
         }
     } catch (Exception $e) {
         // tabela config ainda nao criada: valem os padroes
     }
     return $v;
+}
+
+// Alertas por fila: o Supervisor (nas filas dele) e o Administrador (em qualquer fila) mudam estes limites para uma
+// fila; quem olha a fila (usuarios, supervisores, modo TV) ve os mesmos alertas. Gravado em config "limf.<fila>.<nome>";
+// sem valor na fila, vale o padrao geral (lim.<nome>). O SLA (tempo) e as regras de calculo continuam gerais.
+function limites_por_fila() {
+    return array('aguardando_atencao', 'aguardando_critico', 'espera_atencao_s', 'espera_critico_s', 'sla_meta', 'sla_critico',
+                 'atendimento_meta', 'atendimento_critico', 'abandono_atencao', 'abandono_critico', 'asa_atencao_s', 'asa_critico_s',
+                 'transf_atencao', 'transf_critico');
+}
+// fila => array(nome => valor), so o que a fila muda
+function limites_fila() {
+    $v = array();
+    $ok = array_flip(limites_por_fila());
+    try {
+        foreach (q("SELECT k, v FROM config WHERE k LIKE 'limf.%'") as $r) {
+            if (!preg_match('/^limf\.(\d+)\.(\w+)$/', $r['k'], $m) || !isset($ok[$m[2]]) || !is_numeric($r['v'])) continue;
+            $v[$m[1]][$m[2]] = 0 + $r['v'];
+        }
+    } catch (Exception $e) {
+    }
+    return $v;
+}
+
+// caminho do tvnviewer.exe para o "Ver tela": o do usuario ou, sem ele, o padrao do administrador ('' = o configurado no
+// computador, ver-tela/configurar.cmd). So aceita um tvnviewer.exe num disco local (C:\...), nunca outro programa.
+function vnc_viewer_valido($p) {
+    return $p === '' || (strlen($p) <= 260 && preg_match('#^[A-Za-z]:\\\\#', $p) && strpos($p, '..') === false
+        && !preg_match('#[<>"|?*\r\n]#', $p) && strtolower(basename(str_replace('\\', '/', $p))) === 'tvnviewer.exe');
+}
+function config_valor($k) {
+    $r = q("SELECT v FROM config WHERE k = ?", array($k))->fetch();
+    return $r ? (string)$r['v'] : '';
+}
+function vnc_viewer() {
+    $meu = isset($_SESSION['uid']) ? config_valor('vnc.viewer.u' . (int)$_SESSION['uid']) : '';
+    return $meu !== '' ? $meu : config_valor('vnc.viewer');
+}
+
+// "200, 219 x" -> "200,219" (so codigos numericos, sem repetir)
+function lista_filas($s) {
+    preg_match_all('/\d+/', (string)$s, $m);
+    return implode(',', array_values(array_unique($m[0])));
+}
+// filas cujas chamadas nao entram na taxa de transferencia (SQL: "AND fila NOT IN (...)" ou vazio)
+function sql_transf_excluir($col = 'fila') {
+    $L = limites();
+    $l = $L['transf_filas_excluir'] === '' ? array() : explode(',', $L['transf_filas_excluir']);
+    return $l ? " AND $col NOT IN ('" . implode("','", $l) . "')" : '';
 }
 
 function mapa_status($k) {

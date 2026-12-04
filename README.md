@@ -4,19 +4,21 @@ Painel web para acompanhar as ligações de um **FreePBX 17 / Asterisk 22 (PJSIP
 chamadas recebidas e o que aconteceu com cada uma, chamadas feitas e **por que** não completaram
 (destino, número, ramal, rota ou operadora/tronco), e a lista de quem ligou e ainda não teve retorno.
 
-Roda no próprio servidor do FreePBX, num banco separado, e **não altera nada da configuração do PBX**:
-só lê os logs do Asterisk, o CDR e o cadastro do FreePBX, e consulta o AMI com um usuário restrito.
+Roda no próprio servidor do FreePBX, num banco separado. Para monitorar, só lê os logs do Asterisk, o CDR e o
+cadastro do FreePBX, e consulta o AMI com um usuário restrito. A única escrita no PBX é a da aba **Configurações**
+(só administrador): nome e membros das filas, nome e tipo dos ramais e ramal novo, gravados pelo próprio FreePBX
+e aplicados com `fwconsole reload`, como o botão "Apply Config".
 
 ## O que mostra
 
 | Aba | Conteúdo |
 |---|---|
-| **Ao vivo** | Central de monitoramento em dois modos. **Supervisor**: indicadores com meta e estado (aguardando, SLA, maior espera, disponíveis, ativas), chamadas ativas, filas, desempenho (SLA, ASA, AHT, abandono, transferência; 1/6/12/24 h), chamadas para retornar (pendente, em andamento, retornado, não localizado, encerrado), URA, saúde da telefonia e limites configuráveis. **TV / Wallboard**: indicadores grandes, filas por gravidade e alertas. Fórmulas em [docs/INDICADORES.md](docs/INDICADORES.md). |
+| **Ao vivo** | Central de monitoramento em dois modos, com a situação de cada ramal (**Ramais**: em ligação, tocando, livre, pausa, offline, filas e ligações do dia). **Supervisor**: indicadores com meta e estado (aguardando, SLA, maior espera, disponíveis, ativas), chamadas ativas, filas, desempenho (SLA, ASA, AHT, abandono, transferência; 1/6/12/24 h), chamadas para retornar (pendente, em andamento, retornado, não localizado, encerrado), URA, saúde da telefonia e limites configuráveis. **TV / Wallboard**: indicadores grandes, filas por gravidade e alertas. Fórmulas em [docs/INDICADORES.md](docs/INDICADORES.md). |
 | **Filas** | Uma fila por vez: aguardando agora, equipe, gráfico por hora, nível de serviço, alerta (com som) para espera acima de N minutos. |
 | **Entrantes** | Recebidas por período: atendidas, abandonos, desistência na URA, fora do horário, espera média/mediana/p90, por fila e por atendente, e se cada perdida foi retornada. |
 | **Saídas** | Realizadas por período: motivo de cada falha a partir do `DIALSTATUS`/`HANGUPCAUSE`, tentativas por tronco, por ramal e por tipo (local/interurbano, fixo/móvel). |
 | **Análise** | **Comparar períodos** (hoje × ontem, × mesmo dia da semana passada, semana × semana, mês × mês ou datas livres; até o mesmo horário; média por dia; por fila e por tronco), **Fila** (indicadores, mapa de calor dia da semana × hora, espera em faixas, atendentes com repassadas, motivos), **Detalhamento das filas** (cada passagem pela fila com evento, atendente, ramal, espera, duração e repasse; ou por atendente: atendidas, repassadas, tempo total, média, maior atendimento e espera dos clientes de cada um, e cada ligação que ele atendeu; filtros por atendente e evento; CSV), **Detalhamento das ligações** (recebidas e efetuadas, uma a uma, com filtro por tronco e por sentido: a recebida com o caminho pelas filas, quem atendeu e para quem foi transferida, ramal ou fila, em sequência; a efetuada com o ramal, o número, o tronco, as tentativas e o motivo quando não completou; CSV) e **Troncos** (volume, minutos, tentativas, falhas da operadora e pico de chamadas simultâneas). |
-| **Usuários** | Cadastro de acessos (só administrador), com restrição por fila e por aba, senha definida pelo administrador, exclusão e a auditoria das escutas. |
+| **Configurações** | Administrador e Supervisor. **Limites e metas** (alertas, SLA; o Supervisor muda os das filas dele). Só administrador: **Filas** (nome e membros de cada fila do FreePBX), **Ramais** (nome e tipo de cada ramal), **Novo ramal**, **Usuários** (acesso por fila e por aba, senha definida pelo administrador, exclusão) e **Escutas de ligações** (auditoria). |
 
 Todo número agregado é clicável e abre a lista das chamadas que o compõem. As tabelas ordenam pelo título da coluna.
 Entrantes e saídas exportam CSV.
@@ -58,7 +60,7 @@ Imagens geradas com dados fictícios (números, nomes, filas e troncos de exempl
 
 ![Análise · troncos](docs/img/analise-troncos.png)
 
-**Usuários**: acesso por tela e por fila, permissão de escuta e a auditoria das escutas.
+**Configurações › Usuários**: acesso por tela e por fila, permissão de escuta e a auditoria das escutas.
 
 ![Usuários](docs/img/usuarios.png)
 
@@ -96,7 +98,7 @@ Para remover: `./desinstalar.sh` (mantém o banco) ou `./desinstalar.sh --apagar
 
 ## Usuários
 
-Pelo painel (aba **Usuários**, como administrador) ou pela linha de comando:
+Pelo painel (**Configurações › Usuários**, como administrador) ou pela linha de comando:
 
 ```bash
 php /opt/painel-telefonia/usuario.php criar maria.silva "Maria Silva"        # usuário comum
@@ -111,7 +113,7 @@ php /opt/painel-telefonia/usuario.php listar
 Com `sudo ./ativar-escuta.sh`, quem tiver a permissão "Escutar ligações" vê, na aba Filas, um botão **Escutar**
 ao lado de cada atendente em conversa. O painel liga para o ramal informado pelo supervisor e, ao atender, ele
 ouve a ligação sem poder falar e sem o atendente ser avisado. Cada pedido fica registrado e aparece ao
-administrador na aba Usuários. Confira as regras da sua empresa e a LGPD antes de ligar: em geral o cliente e
+administrador em Configurações › Escutas de ligações. Confira as regras da sua empresa e a LGPD antes de ligar: em geral o cliente e
 os atendentes devem saber que as ligações podem ser monitoradas (por exemplo, no aviso da URA).
 
 A aba **Análise** é liberada por usuário (marque "Análise" em Telas); administradores já a veem.
@@ -123,7 +125,15 @@ dos ramais que são membros delas, e não vê o estado dos troncos.
 | Arquivo | Para quê |
 |---|---|
 | `/etc/painel-telefonia/coletor.ini` | DDD local, data de início do histórico, troncos extras, números de origem a ignorar |
-| `/etc/painel-telefonia/painel.ini` | credenciais da web e do AMI, fuso horário, troncos ocultos na faixa de estado |
+| `/etc/painel-telefonia/painel.ini` | credenciais da web e do AMI, fuso horário, troncos ocultos na faixa de estado, tipos de ramal (`ramal_contextos`) |
+
+**Tipos de ramal.** Em Configurações › Ramais e Novo ramal, o tipo é o contexto do ramal no FreePBX. As opções vêm de
+`ramal_contextos` no `painel.ini`, no formato `contexto=Rótulo` separado por ponto e vírgula (padrão
+`from-internal=SIP normal`). Com uma opção só, a escolha não aparece.
+
+**App ARI (Stasis).** Se a URA entrega ligações a um app ARI (`Stasis`, por um Custom Destination), ponha o contexto
+desse destino em `contextos_stasis` no `coletor.ini`: a ligação que fica no app sem atender não gera CDR e passa a ser
+lida do CEL. Vazio desliga.
 
 Os troncos PJSIP são lidos do cadastro do FreePBX a cada coleta; um tronco novo passa a contar sozinho.
 Se aparecer o aviso *"Chamada entrando por canal não reconhecido"*, cadastre o canal como tronco no FreePBX
@@ -151,8 +161,10 @@ AMI 127.0.0.1 (só consultas, para a aba Ao vivo) ──────────
 coletor/coletor.py      coletor incremental (logs + CDR -> banco)
 sql/schema.sql          tabelas do banco "painel"
 cli/usuario.php         cadastro de usuários pela linha de comando
+web/freepbx.php         ponte com o FreePBX para Configurações (filas e ramais), fora da pasta pública
 web/lib/lib.php         sessão, login, permissões, cliente AMI (fica fora da pasta pública)
-web/public/             páginas, API JSON, JS (app.js, supervisor.js, analise.js) e CSS, sem dependências externas
+web/public/             páginas, API JSON, JS (app.js, supervisor.js, analise.js, config.js, filas-cfg.js, ramais.js) e CSS, sem dependências externas
+ver-tela/               abridor do TightVNC Viewer para o botão "Ver tela" (o instalador gera o ver-tela.zip)
 config/*.ini.example    modelos da configuração (a escuta acrescenta escuta_ami_* ao painel.ini)
 instalar.sh             instala/atualiza
 ativar-escuta.sh        liga/desliga a escuta de ligações (usuário próprio do AMI)
@@ -173,4 +185,4 @@ docs/                   arquitetura, segurança, indicadores (fórmulas) e as im
 
 ## Contribuindo
 
-Veja [CONTRIBUTING.md](CONTRIBUTING.md). Licença [MIT](LICENSE).
+Veja [CONTRIBUTING.md](CONTRIBUTING.md). Histórico de versões em [CHANGELOG.md](CHANGELOG.md). Licença [MIT](LICENSE).

@@ -23,8 +23,8 @@ Falha de segurança: não abra issue, veja [SECURITY.md](SECURITY.md).
 Antes do pull request, rode o mesmo que a CI:
 
 ```bash
-for f in cli/*.php web/lib/*.php web/public/*.php; do php -l "$f"; done
+for f in cli/*.php web/*.php web/lib/*.php web/public/*.php; do php -l "$f"; done
 python3 -m py_compile coletor/coletor.py
-node --check web/public/app.js
+for f in web/public/*.js; do node --check "$f"; done
 shellcheck -S warning instalar.sh desinstalar.sh
 ```

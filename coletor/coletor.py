@@ -37,6 +37,10 @@ DDD_LOCAL = C('ddd_local', '11')
 INICIO_HIST = C('inicio_historico', '2000-01-01')
 TRONCOS = [t.strip() for t in C('troncos', '').split(',') if t.strip()]
 ORIGENS_IGNORAR = set(o.strip() for o in C('origens_ignorar', '').split(',') if o.strip())
+# contextos do dialplan que entregam a ligacao a um app ARI com Stasis() (ex.: o de um Custom Destination);
+# a chamada que fica ali sem atender nao gera CDR e e recuperada pelo CEL
+CONTEXTOS_STASIS = set(c.strip() for c in C('contextos_stasis', '').split(',') if c.strip())
+
 
 # ---------------------------------------------------------------- motivos
 CAUSAS = {
@@ -74,6 +78,108 @@ def motivo_de(status, causa):
         m, g = STATUS_FALLBACK[status]
         return (u'%s (causa %s)' % (m, causa), g)
     return (u'Falha (causa %s)' % causa, 'rede')
+
+# ---------------------------------------------------------------- classificacao das nao completadas
+# 7 motivos, pelo que aconteceu com o cliente (o detalhe tecnico vai em saida.detalhe):
+#   destino: Ninguém atendeu / Ocupado ou recusou / Fora de alcance     (cliente)
+#   numero:  Número inválido                                            (cadastro)
+#   rota:    Erro de discagem (sem rota no PBX)                         (atendente)
+#   ramal:   Atendente desistiu cedo (desligou com menos de 15 s ou antes de chamar)
+#   rede:    Falha de operadora (tronco fora do ar, falha da rede, recusa imediata)
+# Regra: vale a ULTIMA tentativa (a que chegou mais longe). Quando ela termina sem codigo (o atendente
+# desligou), decide o tempo chamando: 15 s ou mais = Ninguém atendeu; menos = o que a tentativa anterior
+# disse do cliente (ex.: operadora 480 = Fora de alcance) ou, sem nada antes, Atendente desistiu cedo.
+CHAMOU_MIN = 15
+C_NUMERO = set([1, 3, 22, 28])
+C_ALCANCE = set([18, 19, 27])
+NOME_TRONCO = {}  # nome amigavel do tronco no detalhe (ex.: {'Tronco-GSM': u'Gateway GSM'}); sem entrada = nome do FreePBX
+M_CLIENTE = {'tocou': u'Ninguém atendeu', 'ocupado': u'Ocupado ou recusou', 'alcance': u'Fora de alcance'}
+
+def _seg(a, b):
+    return max(0, int((b - a).total_seconds())) if a and b else 0
+
+def _dur_txt(s):
+    return u'%d s' % s if s < 60 else u'%d:%02d' % (s // 60, s % 60)
+
+def _sip_cod(sip):
+    return (sip or '').split(' ', 1)[0]
+
+def _tipo_tentativa(a, dur):
+    """O que a tentativa diz sobre o cliente: numero, ocupado, alcance, tocou, sem_codigo (o ramal desligou) ou rede."""
+    st, ca, sc = a['st'] or '', a['ca'], _sip_cod(a['sip'])
+    if st in ('', '?', 'CANCEL'):
+        return 'sem_codigo'
+    if st == 'NOANSWER':
+        return 'tocou'
+    if ca in C_NUMERO or sc in ('404', '410', '484'):
+        return 'numero'
+    if ca == 17 or sc in ('486', '600'):
+        return 'ocupado'
+    if ca == 21 or sc == '603':
+        # recusa depois de chamar = o cliente recusou; na hora = a operadora recusou
+        return 'ocupado' if dur >= 10 else 'rede'
+    if ca in C_ALCANCE or sc in ('408', '480'):
+        return 'alcance'
+    return 'rede'
+
+def _descreve(a, dur, tocou):
+    nome = NOME_TRONCO.get(a['tr'], a['tr'])
+    st, ca = a['st'] or '', a['ca']
+    if st in ('', '?', 'CANCEL'):
+        t = (u'chamou %s, atendente desligou' % _dur_txt(dur)) if tocou else u'atendente desligou antes de chamar'
+    elif st == 'NOANSWER':
+        t = u'chamou %s sem atender' % _dur_txt(dur) + (u' (tempo esgotado)' if ca == 16 else u'')
+    else:
+        t = CAUSAS[ca][0] if ca in CAUSAS else u'%s (causa %s)' % (st, ca)
+        if ca == 21 and dur < 10:
+            t = u'recusou na hora'
+        t = t[0].lower() + t[1:] if not t[:2].isupper() else t
+        if a['sip'] and u'(%s)' % _sip_cod(a['sip']) not in t:
+            t += u' (%s)' % _sip_cod(a['sip'])
+    return u'%s: %s' % (nome, t)
+
+def classifica_saida(att, fim, prog):
+    """att: tentativas [{tr, st, ca, sip, ini(datetime)}], na ordem; fim: datetime do fim da chamada;
+    prog: houve sinal de chamando. Devolve (grupo, motivo, detalhe, chamou, indice da tentativa decisiva, status
+    para gravar na ultima tentativa quando ela nao tem codigo)."""
+    durs = [_seg(a['ini'], att[i + 1]['ini'] if i + 1 < len(att) else fim) for i, a in enumerate(att)]
+    tipos = [_tipo_tentativa(a, d) for a, d in zip(att, durs)]
+    ult, dl, tl = len(att) - 1, durs[-1], tipos[-1]
+    # tentativas anteriores que disseram algo do cliente (numero invalido pesa mais)
+    ev = [i for i in range(ult) if tipos[i] == 'numero'] or [i for i in range(ult) if tipos[i] in M_CLIENTE]
+    dec = ult
+
+    def pela_anterior():
+        i = ev[-1]
+        if tipos[i] == 'numero':
+            return i, 'numero', u'Número inválido'
+        return i, 'destino', M_CLIENTE[tipos[i]]
+
+    if tl == 'numero':
+        grupo, motivo = 'numero', u'Número inválido'
+    elif tl in M_CLIENTE:
+        grupo, motivo = 'destino', M_CLIENTE[tl]
+    elif tl == 'sem_codigo':
+        if dl >= CHAMOU_MIN and (ev or prog):
+            grupo, motivo = 'destino', M_CLIENTE['tocou']
+        elif ev:
+            dec, grupo, motivo = pela_anterior()
+        else:
+            grupo, motivo = 'ramal', u'Atendente desistiu cedo'
+    elif ev:
+        dec, grupo, motivo = pela_anterior()
+    else:
+        grupo, motivo = 'rede', u'Falha de operadora'
+    # chamou de verdade = a ultima tentativa so conta se houve sinal de chamando
+    tocou = prog or len(att) > 1
+    detalhe = u' → '.join(_descreve(a, d, tocou) for a, d in zip(att, durs))
+    st_sem = 'NOANSWER' if motivo == M_CLIENTE['tocou'] else 'CANCEL'
+    return grupo, motivo, detalhe, dl, dec, st_sem
+
+def detalhe_sem_rota(norm):
+    if len(norm) == 10 and norm[2] in '6789':
+        return u'Sem rota no PBX: celular discado sem o 9'
+    return u'Sem rota no PBX: número fora do padrão de discagem'
 
 # ---------------------------------------------------------------- numeros
 def digitos(s):
@@ -433,7 +539,7 @@ def corrige_tentativas_sem_status(db):
     cur = db.cursor()
     cur.execute("SELECT t.callid, t.seq, s.motivo FROM saida_tentativa t JOIN saida s ON s.callid = t.callid WHERE t.status = '?'")
     for callid, seq, motivo in cur.fetchall():
-        stt = 'NOANSWER' if motivo == u'Tocou e ninguém atendeu' else 'CANCEL'
+        stt = 'NOANSWER' if motivo in (u'Tocou e ninguém atendeu', u'Ninguém atendeu') else 'CANCEL'
         cur.execute("UPDATE saida_tentativa SET status = %s WHERE callid = %s AND seq = %s", (stt, callid, seq))
         cur.execute("UPDATE saida SET tentativas = REPLACE(tentativas, ':?', %s) WHERE callid = %s", (':' + stt, callid))
     db.commit()
@@ -454,12 +560,10 @@ def grava_saidas(db, prontos, nomes):
                 falha_tronco.append(u'%s: %s' % (a['tr'], CAUSAS[a['ca']][0]))
         ini, fim = ts2dt(r['ini']), ts2dt(r['fim'])
         causa, sip = None, ''
+        detalhe, chamou = u'', None
         if not r['att']:
-            res, grupo = 'NAO_COMPLETADA', 'rota'
-            if len(norm) == 10 and norm[2] in '6789':
-                motivo = u'Sem rota: celular discado sem o 9'
-            else:
-                motivo = u'Sem rota: número fora do padrão de discagem'
+            res, grupo, motivo = 'NAO_COMPLETADA', 'rota', u'Erro de discagem'
+            detalhe = detalhe_sem_rota(norm)
             tronco, espera, dur = '', 0, 0
         else:
             last = r['att'][-1]
@@ -469,39 +573,20 @@ def grava_saidas(db, prontos, nomes):
                 espera = int((ts2dt(r['ans']) - ini).total_seconds())
                 dur = max(0, int((fim - ts2dt(r['ans'])).total_seconds()))
             else:
-                # prioridade do motivo: algo sobre o destino/numero (em qualquer tentativa) >
-                # ramal desistiu na ultima tentativa > primeira falha de rede/tronco
                 res, espera, dur = 'NAO_COMPLETADA', int((fim - ini).total_seconds()), 0
-                escolhida = None
-                for a in r['att']:
-                    if a['st'] and a['st'] != 'ANSWER' and motivo_de(a['st'], a['ca'])[1] in ('destino', 'numero'):
-                        escolhida = a
-                        break
-                if escolhida is None and not last['st']:
-                    chamou = int((fim - ts2dt(last['ts'])).total_seconds())
-                    # a tentativa terminou sem codigo: o ramal desligou enquanto ela chamava
-                    if r['prog'] and chamou >= 15:
-                        grupo, motivo = 'destino', u'Tocou e ninguém atendeu'
-                        last['st'] = 'NOANSWER'
-                    elif r['prog']:
-                        grupo, motivo = 'ramal', u'Ramal desligou em menos de 15s'
-                        last['st'] = 'CANCEL'
-                    else:
-                        grupo, motivo = 'ramal', u'Ramal desligou antes de chamar'
-                        last['st'] = 'CANCEL'
-                else:
-                    if escolhida is None:
-                        escolhida = next(a for a in r['att'] if a['st'] and a['st'] != 'ANSWER')
-                    causa = escolhida['ca']
-                    motivo, grupo = motivo_de(escolhida['st'], causa)
-                    tronco, sip = escolhida['tr'], escolhida['sip']
+                att = [{'tr': a['tr'], 'st': a['st'], 'ca': a['ca'], 'sip': a['sip'], 'ini': ts2dt(a['ts'])} for a in r['att']]
+                grupo, motivo, detalhe, chamou, dec, st_sem = classifica_saida(att, fim, r['prog'])
+                if not last['st']:
+                    last['st'] = st_sem
+                esc_ = r['att'][dec]
+                causa, tronco, sip = esc_['ca'], esc_['tr'], esc_['sip']
         tent = u' > '.join(u'%s:%s' % (a['tr'], a['st'] + ('/%s' % a['ca'] if a['ca'] is not None and a['st'] != 'ANSWER' else '') if a['st'] else u'?') for a in r['att'])
         cur.execute(
-            "REPLACE INTO saida (callid,inicio,fim,ramal,nome,numero,num_norm,num8,tipo,tronco,tentativas,resultado,grupo,motivo,causa,sip,falha_tronco,espera,duracao)"
-            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
+            "REPLACE INTO saida (callid,inicio,fim,ramal,nome,numero,num_norm,num8,tipo,tronco,tentativas,resultado,grupo,motivo,detalhe,causa,sip,falha_tronco,espera,chamou,duracao)"
+            " VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)",
             (r['k'], ini, fim, r['ramal'][:32], nomes.get(r['ramal'], u'')[:80], r['num'][:40], norm[:20], norm[-8:],
-             tipo, tronco[:32], tent[:255], res, grupo, motivo[:80], causa, sip[:64], u'; '.join(falha_tronco)[:120],
-             espera, dur))
+             tipo, tronco[:32], tent[:255], res, grupo, motivo[:80], detalhe[:255], causa, sip[:64], u'; '.join(falha_tronco)[:120],
+             espera, chamou, dur))
         cur.execute("DELETE FROM saida_tentativa WHERE callid=%s", (r['k'],))
         for i, a in enumerate(r['att']):
             cur.execute("INSERT INTO saida_tentativa (callid,seq,inicio,tronco,enviado,status,causa,sip) VALUES (%s,%s,%s,%s,%s,%s,%s,%s)",
@@ -611,6 +696,57 @@ def garante_colunas(st, db):
     db.commit()
     st['entrada_desde'] = INICIO_HIST
     sys.stderr.write('%s colunas novas em entrada: %s (reavaliando desde %s)\n' % (datetime.datetime.now(), ', '.join(c for c, d in faltam), INICIO_HIST))
+
+COLUNAS_SAIDA = (
+    ("detalhe", "VARCHAR(255) NOT NULL DEFAULT '' AFTER motivo"),
+    ("chamou", "INT NULL AFTER espera"),
+)
+
+def garante_colunas_saida(db):
+    """Colunas detalhe e chamou (classificacao em 7 motivos). Ao criar, reclassifica o historico."""
+    cur = db.cursor()
+    cur.execute("SHOW COLUMNS FROM saida")
+    tem = set(r[0] for r in cur.fetchall())
+    faltam = [(c, d) for c, d in COLUNAS_SAIDA if c not in tem]
+    if not faltam:
+        return
+    cur.execute("ALTER TABLE saida " + ", ".join("ADD COLUMN %s %s" % (c, d) for c, d in faltam))
+    db.commit()
+    n = reclassifica_saidas(db)
+    sys.stderr.write('%s colunas novas em saida: %s (%d nao completadas reclassificadas)\n' % (datetime.datetime.now(), ', '.join(c for c, d in faltam), n))
+
+def reclassifica_saidas(db):
+    """Reaplica classifica_saida a todas as nao completadas, a partir das tentativas gravadas (sem reler o log).
+    'Ramal desligou antes de chamar' (motivo antigo) e o unico caso sem sinal de chamando."""
+    cur = db.cursor()
+    cur.execute("SELECT callid, fim, motivo, num_norm FROM saida WHERE resultado = 'NAO_COMPLETADA'")
+    linhas = cur.fetchall()
+    cur.execute("SELECT t.callid, t.seq, t.inicio, t.tronco, t.status, t.causa, t.sip FROM saida_tentativa t"
+                " JOIN saida s ON s.callid = t.callid WHERE s.resultado = 'NAO_COMPLETADA' ORDER BY t.callid, t.seq")
+    tent = {}
+    for callid, seq, ini, tr, st, ca, sip in cur.fetchall():
+        tent.setdefault(callid, []).append({'seq': seq, 'ini': ini, 'tr': tr, 'st': st if st != '?' else '', 'ca': ca, 'sip': sip or ''})
+    n = 0
+    for callid, fim, motivo, norm in linhas:
+        att = tent.get(callid)
+        if not att:
+            cur.execute("UPDATE saida SET grupo = 'rota', motivo = %s, detalhe = %s, chamou = NULL WHERE callid = %s",
+                        (u'Erro de discagem', detalhe_sem_rota(norm or ''), callid))
+            n += 1
+            continue
+        prog = motivo != u'Ramal desligou antes de chamar'
+        grupo, mot, det, chamou, dec, st_sem = classifica_saida(att, fim or att[-1]['ini'], prog)
+        last = att[-1]
+        if last['st'] in ('', 'CANCEL', 'NOANSWER') and last['ca'] is None and last['st'] != st_sem:
+            last['st'] = st_sem
+            cur.execute("UPDATE saida_tentativa SET status = %s WHERE callid = %s AND seq = %s", (st_sem, callid, last['seq']))
+        txt = u' > '.join(u'%s:%s' % (a['tr'], a['st'] + ('/%s' % a['ca'] if a['ca'] is not None and a['st'] != 'ANSWER' else '') if a['st'] else u'?') for a in att)
+        d = att[dec]
+        cur.execute("UPDATE saida SET grupo = %s, motivo = %s, detalhe = %s, chamou = %s, causa = %s, tronco = %s, sip = %s, tentativas = %s WHERE callid = %s",
+                    (grupo, mot, det[:255], chamou, d['ca'], d['tr'][:32], (d['sip'] or '')[:64], txt[:255], callid))
+        n += 1
+    db.commit()
+    return n
 
 def pernas_fila(cur, desde):
     """Pernas Local/<ramal>@from-queue-<id>;2 pelo nome do canal: a de from-internal atendida e o atendente
@@ -785,6 +921,25 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
             continue
         if u not in cdr or dur > cdr[u][6]:
             cdr[u] = (cd, ch, did, src, ctx, app, dur, bill, dch or '')
+    # sem 'unanswered' no cdr.conf, a chamada nunca atendida pelo PBX que ficou esperando num app Stasis nao tem CDR;
+    # o CEL tem: CHAN_START (DID, origem, contexto de entrada) e HANGUP (contexto onde terminou). A busca parte do
+    # HANGUP nos CONTEXTOS_STASIS (indice context_index; o CEL nao tem indice por data) e pega os eventos pelo uniqueid.
+    if CONTEXTOS_STASIS:
+        marc = ','.join(['%s'] * len(CONTEXTOS_STASIS))
+        cur.execute(
+            "SELECT h.uniqueid, MIN(IF(e.eventtype = 'CHAN_START', e.eventtime, NULL)), MAX(h.eventtime), MAX(IF(e.eventtype = 'CHAN_START', e.exten, NULL)),"
+            " MAX(IF(e.eventtype = 'CHAN_START', e.cid_num, NULL)), MAX(h.context), MAX(h.channame), SUM(e.eventtype = 'ANSWER'),"
+            " MAX(IF(e.eventtype = 'CHAN_START', e.context, NULL))"
+            " FROM asteriskcdrdb.cel h JOIN asteriskcdrdb.cel e ON e.uniqueid = h.uniqueid"
+            " WHERE h.context IN (" + marc + ") AND h.eventtype = 'HANGUP' AND h.eventtime >= %s AND h.uniqueid = h.linkedid"
+            " AND h.channame REGEXP %s GROUP BY h.uniqueid", tuple(sorted(CONTEXTOS_STASIS)) + (desde, rx))
+        for u, ini, fim_cel, did, src, ctx, ch, atend, ctx_ini in cur.fetchall():
+            # so entrada de tronco (from-pstn/from-trunk); fora ficam as pernas que o ARI origina e troncos internos
+            if not (ctx_ini or '').startswith(('from-pstn', 'from-trunk')):
+                continue
+            if u in cdr or not ini or not fim_cel or atend or src in ORIGENS_IGNORAR:
+                continue
+            cdr[u] = (ini, ch, did or '', src or '', ctx, 'Stasis', int((fim_cel - ini).total_seconds()), 0, '')
     if not cdr:
         return n_orf
     ev = {}
@@ -844,6 +999,18 @@ def processa_entradas(st, db, filas_nome, troncos, nomes):
             desf, detalhe = 'FORA_HORARIO', u'Ouviu a mensagem de fora do horário'
         elif ctx == 'ext-queues':
             desf, detalhe = 'AVISO_FILA', u'Desligou durante o aviso de entrada da fila'
+        elif app == 'Stasis':
+            # entregue a um app ARI (ex.: Custom Destination com Stasis): quem atendeu vem no dstchannel
+            if bill > 0:
+                conversa = int(bill or 0)
+                desf, detalhe = 'ATENDIDA', u'Atendida no app (Stasis)'
+                m = RX_RAMAL.match(dch)
+                if m:
+                    ramal = m.group(1)
+                    atendente = nomes.get(ramal) or ramal
+            else:
+                desf, detalhe = 'OUTRO', u'App (Stasis) não atendeu'
+                espera = int(dur or 0)  # quanto tempo o cliente esperou ate desligar ou o PBX de origem desistir
         elif bill > 0 and app == 'Dial':
             desf, detalhe = 'ATENDIDA', u'Atendida direto no ramal'
         else:
@@ -917,6 +1084,7 @@ def main():
         historico_ura(st, ura)
     processa_full(st, Leitor(saidas, ura))
     saidas.fecha(datetime.datetime.now())
+    garante_colunas_saida(db)
     n_s = grava_saidas(db, saidas.prontos, nomes)
     st['pendentes'] = saidas.calls
     ura.fecha(datetime.datetime.now())

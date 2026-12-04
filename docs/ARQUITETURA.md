@@ -9,6 +9,7 @@
 | Banco `painel` | MariaDB do FreePBX | Histórico; separado dos bancos do FreePBX. |
 | `lib.php` | `/opt/painel-telefonia/web/` | Sessão, login, permissões e cliente AMI. Fora da pasta pública. |
 | `api.php` e páginas | `/var/www/html/painel/` | API JSON e interface (JS puro, sem bibliotecas nem CDN). |
+| `freepbx.php` | `/opt/painel-telefonia/` | Ponte com o FreePBX para a aba Configurações (ver abaixo). Fora da pasta pública. |
 
 ## O que o coletor lê
 
@@ -124,6 +125,19 @@ de cada chamada: entrantes do início ao fim, saídas do início da discagem ao 
 
 Recusas também são gravadas. Sem o registro, não há escuta.
 
+## Configurações (filas e ramais no FreePBX)
+
+A `api.php` chama `/opt/painel-telefonia/freepbx.php` com um JSON na entrada padrão; ele roda como o usuário do
+Apache e devolve JSON. Ações:
+
+- `estado`: ramais (nome, contexto, filas) e filas com os membros, lidos do banco `asterisk`, e se há "Apply Config" pendente;
+- `fila_editar`: nome e membros da fila em `queues_config`/`queues_details` (`Local/<ramal>@from-queue/n,<penalidade>`);
+- `ramal_editar`: nome (`users`, `devices` e o AstDB) e contexto do ramal (`pjsip`);
+- `ramal_criar`: ramal PJSIP pela API do módulo Core (o mesmo do "Quick Create Extension").
+
+Só aceita os contextos de `ramal_contextos`. Depois de gravar, roda `fwconsole reload`. Cada alteração fica na tabela
+`alteracao` (quem, quando e o quê). Só o administrador grava.
+
 ## Tabelas
 
 | Tabela | Conteúdo |
@@ -135,6 +149,7 @@ Recusas também são gravadas. Sem o registro, não há escuta.
 | `usuarios` | acessos ao painel (hash bcrypt, perfil, filas e abas permitidas) |
 | `login_falha` | tentativas de login erradas por IP (limpas após 1 dia) |
 | `escuta` | auditoria dos pedidos de escuta de ligações |
+| `alteracao` | auditoria das alterações de filas e ramais feitas pela aba Configurações |
 | `ura` | cada passagem pela URA: teclas, resultado (opção, sem opção, desligou), destino, tempo e número |
 | `coletor_status` | nomes de ramais e filas, membros, troncos e o resumo da última coleta |
 

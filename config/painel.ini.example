@@ -20,3 +20,5 @@ troncos_status=""
 troncos_status_ocultar=""
 ; mesmos números de origens_ignorar do coletor.ini
 origens_ignorar=""
+; tipos de ramal oferecidos em Configurações > Ramais e Novo ramal: contexto=Rótulo, separados por ponto e vírgula
+ramal_contextos="from-internal=SIP normal"

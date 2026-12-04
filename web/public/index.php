@@ -1,7 +1,7 @@
 <?php
 require '/opt/painel-telefonia/web/lib.php';
 exige_login_pagina();
-$v = '23';
+$v = '50';
 $esc = escopo();
 $nome = $_SESSION['nome'];
 $partes = preg_split('/\s+/', trim($nome));
@@ -15,15 +15,15 @@ $iniciais = mb_strtoupper(mb_substr($partes[0], 0, 1, 'UTF-8') . (count($partes)
 <title>Painel de Telefonia</title>
 <link rel="stylesheet" href="app.css?v=<?= $v ?>">
 </head>
-<body data-admin="<?= eh_admin() ? '1' : '0' ?>" data-restrito="<?= $esc ? '1' : '0' ?>" data-escuta="<?= pode('escuta') ? '1' : '0' ?>">
+<body data-admin="<?= eh_admin() ? '1' : '0' ?>" data-perfil="<?= h($_SESSION['perfil']) ?>" data-config="<?= pode_configurar() ? '1' : '0' ?>" data-restrito="<?= $esc ? '1' : '0' ?>" data-escuta="<?= pode('escuta') ? '1' : '0' ?>" data-ramais="<?= pode('ramais') ? '1' : '0' ?>">
 <header class="topo">
   <div class="marca">
     <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6.6 10.8a15.1 15.1 0 0 0 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1A17 17 0 0 1 3 4c0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1l-2.3 2.2z"/></svg>
     <span>Painel de Telefonia</span>
   </div>
   <nav class="abas" role="tablist">
-    <?php foreach (abas_todas() as $k => $rot): if (pode($k)): ?><button role="tab" data-aba="<?= $k ?>"><?= h($rot) ?></button><?php endif; endforeach; ?>
-    <?php if (eh_admin()): ?><button role="tab" data-aba="usuarios">Usuários</button><?php endif; ?>
+    <?php foreach (abas_todas() as $k => $rot): if ($k !== 'ramais' && pode($k)): /* Ramais: item do menu do Ao vivo; cadastro em Configurações */ ?><button role="tab" data-aba="<?= $k ?>"><?= h($rot) ?></button><?php endif; endforeach; ?>
+    <?php if (pode_configurar()): ?><button role="tab" data-aba="config">Configurações</button><?php endif; ?>
   </nav>
   <div class="direita">
     <?php if ($esc): ?><span class="escopo" title="Você vê apenas os dados destas filas">Filas: <?= h(implode(', ', $esc['nomes'])) ?></span><?php endif; ?>
@@ -32,7 +32,7 @@ $iniciais = mb_strtoupper(mb_substr($partes[0], 0, 1, 'UTF-8') . (count($partes)
     <div class="menu-usuario">
       <button id="btn-usuario" class="avatar" aria-haspopup="true" aria-expanded="false" title="<?= h($nome) ?>"><?= h($iniciais) ?></button>
       <div id="menu-usuario" class="menu" hidden>
-        <div class="menu-cab"><b><?= h($nome) ?></b><span><?= h($_SESSION['login']) ?> · <?= eh_admin() ? 'administrador' : 'usuário' ?></span></div>
+        <div class="menu-cab"><b><?= h($nome) ?></b><span><?= h($_SESSION['login']) ?> · <?= h(mb_strtolower(perfis()[perfil_valido($_SESSION['perfil'])], 'UTF-8')) ?></span></div>
         <button id="btn-trocar-senha">Trocar minha senha</button>
         <a href="sair.php">Sair</a>
       </div>
@@ -52,7 +52,7 @@ $iniciais = mb_strtoupper(mb_substr($partes[0], 0, 1, 'UTF-8') . (count($partes)
     <div class="lay-main" id="saida-corpo"></div>
   </div></section><?php endif; ?>
   <?php if (pode('analise')): ?><section id="aba-analise" class="aba" hidden></section><?php endif; ?>
-  <?php if (eh_admin()): ?><section id="aba-usuarios" class="aba" hidden></section><?php endif; ?>
+  <?php if (pode_configurar()): ?><section id="aba-config" class="aba" hidden><p class="vazio">Carregando…</p></section><?php endif; ?>
 </main>
 
 <div id="gaveta-fundo" class="gaveta-fundo" hidden></div>
@@ -87,7 +87,10 @@ $iniciais = mb_strtoupper(mb_substr($partes[0], 0, 1, 'UTF-8') . (count($partes)
 <?php endif; ?>
 <div id="dica" role="tooltip" hidden></div>
 <script src="app.js?v=<?= $v ?>"></script>
-<?php if (pode('vivo')): ?><script src="supervisor.js?v=<?= $v ?>"></script><?php endif; ?>
+<?php if (pode('vivo') || pode_configurar()): ?><script src="supervisor.js?v=<?= $v ?>"></script><?php endif; ?>
+<?php if (pode('ramais') && pode_configurar()): ?><script src="ramais.js?v=<?= $v ?>"></script><?php endif; ?>
+<?php if (eh_admin()): ?><script src="filas-cfg.js?v=<?= $v ?>"></script><?php endif; ?>
+<?php if (pode_configurar()): ?><script src="config.js?v=<?= $v ?>"></script><?php endif; ?>
 <?php if (pode('analise')): ?><script src="analise.js?v=<?= $v ?>"></script><?php endif; ?>
 </body>
 </html>

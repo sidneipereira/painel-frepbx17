@@ -4,16 +4,25 @@
 (function () {
   'use strict';
   var P = window.Painel;
-  if (!P || !document.getElementById('aba-vivo')) return;
+  // carregado tambem para a aba Configuracoes (Limites e metas), mesmo sem a aba Ao vivo
+  if (!P || !(document.getElementById('aba-vivo') || document.getElementById('aba-config'))) return;
   var $ = P.$, $$ = P.$$, esc = P.esc, n = P.n, dur = P.dur, estado = P.estado, cartao = P.cartao, lk = P.lk, D = P.D;
   var ADMIN = document.body.getAttribute('data-admin') === '1';
+  // Administrador e Supervisor mudam alertas (Supervisor: so das filas dele), marcam retornos e o caminho do tvnviewer
+  var CONFIG = document.body.getAttribute('data-config') === '1';
   var RESTRITO = P.RESTRITO;
-  var SECOES = ['geral', 'ativas', 'filas', 'desempenho', 'retornar', 'ura', 'saude', 'limites'];
+  var SECOES = ['geral', 'ativas', 'filas', 'desempenho', 'retornar', 'ura', 'saude'];   // Limites e metas: aba Configurações
+  // Ramais (situacao de cada ramal agora, desenhado por app.js): para quem tem a permissao "Ramais"
+  var RAMAIS = document.body.getAttribute('data-ramais') === '1';
+  if (RAMAIS) SECOES.push('ramais');
 
   var st = {
     modo: localStorage.getItem('painel-modo') === 'tv' ? 'tv' : 'sup',
     sec: localStorage.getItem('painel-sv-sec') || 'geral',
-    fila: localStorage.getItem('painel-sv-fila') || '',
+    // filtro de filas (selecao multipla; vazia = todas). Le tambem o filtro antigo de uma fila so.
+    filas: (localStorage.getItem('painel-sv-filas') != null ? localStorage.getItem('painel-sv-filas') : localStorage.getItem('painel-sv-fila') || '')
+      .split(',').filter(function (x) { return x !== ''; }),
+    som: localStorage.getItem('painel-sv-som') === '1', somNv: 0, somT: 0,
     atendente: '', busca: '',
     ord: {},
     des: { horas: +localStorage.getItem('painel-sv-horas') || 6, d: null, t: 0, chave: '', carregando: false, erro: null, desenhado: null },
@@ -25,13 +34,18 @@
   // ============================================================ utilidades
   function soDig(s) { return String(s || '').replace(/\D/g, ''); }
   function pctN(a, b) { return +b ? 100 * a / b : null; }
-  function pctTxt(v) { return v == null ? '—' : Math.round(v) + '%'; }
+  // uma casa decimal: com metas de 5% ou 10%, "5%" arredondado esconderia um 5,4% que ja passou do limite
+  function pctTxt(v) { return v == null ? '—' : (Math.round(v * 10) / 10).toLocaleString('pt-BR') + '%'; }
   function dh(t) { return t ? t.substr(8, 2) + '/' + t.substr(5, 2) + ' ' + t.substr(11, 5) : ''; }
   function hm(t) { return t ? t.substr(11, 5) : ''; }
   var PIOR = { ok: 0, azul: 0, neutro: 0, alerta: 1, critico: 2 };
   function pior(a, b) { return (PIOR[b] || 0) > (PIOR[a] || 0) ? b : a; }
   // maior valor pior: v >= cr critico, v >= at alerta
   function nivelAlto(v, at, cr) { return v == null ? 'neutro' : v >= cr ? 'critico' : v >= at ? 'alerta' : 'ok'; }
+  // metas do tipo "no maximo X" (abandono, espera media, transferencia): o proprio X ainda e normal; so o que passa dele alerta
+  function nivelAcima(v, at, cr) { return v == null ? 'neutro' : v > cr ? 'critico' : v > at ? 'alerta' : 'ok'; }
+  // metas do tipo "no minimo X" (nivel de servico, taxa de atendimento): abaixo da meta atencao, abaixo do critico critico
+  function nivelMeta(v, meta, cr) { return v == null ? 'neutro' : v < cr ? 'critico' : v < meta ? 'alerta' : 'ok'; }
   var ROT_NIVEL = { ok: 'Normal', alerta: 'Atenção', critico: 'Crítico', neutro: 'Indisponível', azul: 'Informação' };
   function dica(t) { return ' data-dica="' + esc(t) + '"'; }
   function svg(path) { return '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="' + path + '"/></svg>'; }
@@ -83,6 +97,90 @@
     redesenha();
   });
 
+  // ============================================================ filtro de filas
+  function temFila(f) { return !st.filas.length || st.filas.indexOf(String(f)) >= 0; }
+  function umaFila() { return st.filas.length === 1 ? st.filas[0] : ''; }
+  function gravaFilas() { localStorage.setItem('painel-sv-filas', st.filas.join(',')); }
+  function txtFilas(todas) {
+    if (!st.filas.length) return 'Todas';
+    var nm = todas.filter(function (f) { return st.filas.indexOf(String(f.fila)) >= 0; }).map(function (f) { return f.nome; });
+    return nm.length <= 2 ? nm.join(', ') : nm.length + ' filas';
+  }
+  function desenhaFiltroFilas(todas) {
+    var l = $('#sv-ms-l');
+    if (!l) return;
+    var h = todas.map(function (f) {
+      return '<label class="chk"><input type="checkbox" data-ms-fila="' + esc(f.fila) + '"> ' + esc(f.nome) + '</label>';
+    }).join('') || '<p class="mudo">Nenhuma fila.</p>';
+    if (l.getAttribute('data-h') !== h) { l.innerHTML = h; l.setAttribute('data-h', h); }
+    $$('[data-ms-fila]', l).forEach(function (i) { i.checked = st.filas.indexOf(i.getAttribute('data-ms-fila')) >= 0; });
+    $('#sv-ms-txt').textContent = txtFilas(todas);
+    $('#sv-ms-b').classList.toggle('sel', st.filas.length > 0);
+  }
+  function abreFiltroFilas(abre) {
+    var p = $('#sv-ms-p'), b = $('#sv-ms-b');
+    if (!p) return;
+    p.hidden = !abre; b.setAttribute('aria-expanded', String(abre));
+  }
+
+  // ============================================================ aviso sonoro
+  // toca quando o total de aguardando ou a maior espera (das filas do filtro) passa do limite de atencao;
+  // o nivel critico toca tres vezes num tom mais agudo. Repete a cada "som_repetir_s" enquanto continuar estourado.
+  function nivelSom(c) {
+    var L = c.L;
+    var nv = pior(nivelAlto(c.aguardando, L.aguardando_atencao, L.aguardando_critico),
+                  c.aguardando ? nivelAlto(c.maior, L.espera_atencao_s, L.espera_critico_s) : 'ok');
+    // cada fila com os limites dela (o Supervisor pode ter apertado ou afrouxado os da fila)
+    c.filas.forEach(function (x) {
+      if (!x.f.esperando) return;
+      nv = pior(nv, pior(nivelAlto(x.f.esperando, x.L.aguardando_atencao, x.L.aguardando_critico),
+                         nivelAlto(x.f.maior_espera, x.L.espera_atencao_s, x.L.espera_critico_s)));
+    });
+    return PIOR[nv] || 0;
+  }
+  function verificaSom(c) {
+    var nv = nivelSom(c), agora = Date.now(), rep = (+c.L.som_repetir_s || 0) * 1000;
+    if (!st.som || !nv) { st.somNv = st.som ? nv : 0; return; }
+    if (nv > st.somNv || (rep && agora - st.somT >= rep)) {
+      P.bip(nv === 2 ? 3 : 1, nv === 2 ? 1175 : 880);
+      st.somT = agora;
+    }
+    st.somNv = nv;
+  }
+  function botaoSom(id) {
+    return '<button type="button" class="btn peq sv-som" id="' + id + '" data-som aria-pressed="' + st.som + '"' +
+      ' title="Toca um som neste computador quando as chamadas aguardando ou a maior espera passarem do limite (Limites e metas). Vale para as filas do filtro.">' +
+      (st.som ? '🔔 Aviso sonoro ligado' : '🔕 Aviso sonoro') + '</button>';
+  }
+  function marcaSom() {
+    $$('[data-som]').forEach(function (b) {
+      b.setAttribute('aria-pressed', String(st.som));
+      b.textContent = st.som ? '🔔 Aviso sonoro ligado' : '🔕 Aviso sonoro';
+    });
+  }
+
+  // ============================================================ limites por fila
+  // d.limites = padrao geral; d.limites_fila[fila] = so o que a fila muda (Supervisor/Administrador)
+  function limFila(d, fila) {
+    var o = (d.limites_fila || {})[fila], L = {};
+    Object.keys(d.limites).forEach(function (k) { L[k] = d.limites[k]; });
+    if (o) Object.keys(o).forEach(function (k) { L[k] = o[k]; });
+    return L;
+  }
+  // limites de uma visao com varias filas (totais do topo, TV, desempenho): se todas as filas usam o mesmo valor, vale ele;
+  // se diferem, vale o padrao geral
+  function limVista(d, filas) {
+    var L = limFila(d, null), lf = d.limites_fila || {};
+    (d.limites_por_fila || []).forEach(function (k) {
+      var vs = filas.map(function (f) { var o = lf[f]; return o && o[k] != null ? o[k] : d.limites[k]; });
+      if (vs.length && vs.every(function (v) { return v === vs[0]; })) L[k] = vs[0];
+    });
+    return L;
+  }
+  function filasDoFiltro(d) {
+    return filasVisiveis(d).filter(function (f) { return temFila(f.fila); }).map(function (f) { return String(f.fila); });
+  }
+
   // ============================================================ calculos
   function filasVisiveis(d) {
     // a fila interna "default" do Asterisk (sem nome e sem membros) nao aparece
@@ -91,33 +189,56 @@
   }
   function hojeFila(d, f) {
     var h = (d.filas_hoje || {})[f];
-    return h || { total: 0, atendidas: 0, abandonos: 0, aband_curtos: 0, no_sla: 0, esp_soma: 0, esp_max: null, conv_soma: 0, repassadas: 0, ontem: null };
+    h = h || { total: 0, atendidas: 0, abandonos: 0, aband_curtos: 0, no_sla: 0, esp_soma: 0, esp_max: null, conv_soma: 0, repassadas: 0, ontem: null };
+    // transferencia: as filas que transferem por funcao (ex.: triagem) ficam fora da conta
+    var fora = semTransf(d, f);
+    var x = {};
+    Object.keys(h).forEach(function (k) { x[k] = h[k]; });
+    x.at_tr = fora ? 0 : h.atendidas; x.rep_tr = fora ? 0 : h.repassadas; x.sem_transf = fora;
+    return x;
   }
-  // SLA = atendidas em ate T ÷ (entraram em fila − abandonos curtos ignorados); abandono = (abandonos − curtos) ÷ a mesma base
+  function semTransf(d, f) {
+    var l = String(d.limites.transf_filas_excluir || '');
+    return l !== '' && l.split(',').indexOf(String(f)) >= 0;
+  }
+  // elegiveis (base) = entraram em fila − abandonos curtos. Sobre ela: nivel de servico (atendidas em ate T), taxa de atendimento
+  // e abandono (sem os curtos). ASA = espera das atendidas ÷ atendidas; AHT = (conversa do atendente + espera) ÷ atendidas;
+  // transferencia = transferidas ÷ atendidas, sem as filas da lista "fora da meta de transferencia". Ver docs/INDICADORES.md.
   function taxas(h) {
     var base = h.total - h.aband_curtos;
-    return { base: base, sla: pctN(h.no_sla, base), aband: pctN(h.abandonos - h.aband_curtos, base),
-             asa: h.atendidas ? h.esp_soma / h.atendidas : null, aht: h.atendidas ? h.conv_soma / h.atendidas : null,
-             transf: pctN(h.repassadas, h.atendidas) };
+    return { base: base, sla: pctN(h.no_sla, base), atend: pctN(h.atendidas, base), aband: pctN(h.abandonos - h.aband_curtos, base),
+             asa: h.atendidas ? h.esp_soma / h.atendidas : null, aht: h.atendidas ? (h.conv_soma + h.esp_soma) / h.atendidas : null,
+             transf: h.at_tr ? pctN(h.rep_tr, h.at_tr) : null, at_tr: h.at_tr || 0, rep_tr: h.rep_tr || 0, atendidas: h.atendidas };
   }
   function soma(hs) {
-    var t = { total: 0, atendidas: 0, abandonos: 0, aband_curtos: 0, no_sla: 0, esp_soma: 0, esp_max: null, conv_soma: 0, repassadas: 0, ontem: { total: 0, no_sla: 0, aband_curtos: 0, abandonos: 0 } };
+    var t = { total: 0, atendidas: 0, abandonos: 0, aband_curtos: 0, no_sla: 0, esp_soma: 0, esp_max: null, conv_soma: 0, repassadas: 0, at_tr: 0, rep_tr: 0, ontem: { total: 0, no_sla: 0, aband_curtos: 0, abandonos: 0 } };
     hs.forEach(function (h) {
-      ['total', 'atendidas', 'abandonos', 'aband_curtos', 'no_sla', 'esp_soma', 'conv_soma', 'repassadas'].forEach(function (k) { t[k] += +h[k] || 0; });
+      ['total', 'atendidas', 'abandonos', 'aband_curtos', 'no_sla', 'esp_soma', 'conv_soma', 'repassadas', 'at_tr', 'rep_tr'].forEach(function (k) { t[k] += +h[k] || 0; });
       if (h.esp_max != null) t.esp_max = Math.max(t.esp_max || 0, h.esp_max);
       if (h.ontem) ['total', 'no_sla', 'aband_curtos', 'abandonos'].forEach(function (k) { t.ontem[k] += +h.ontem[k] || 0; });
     });
     return t;
   }
+  // com menos chamadas que a amostra minima o valor aparece, mas sem alerta
   function nivelSla(v, base, L) {
     if (v == null) return 'neutro';
-    if (base < L.amostra_minima) return 'ok';
-    return v < L.sla_critico ? 'critico' : v < L.sla_meta ? 'alerta' : 'ok';
+    return base < L.amostra_minima ? 'ok' : nivelMeta(v, L.sla_meta, L.sla_critico);
+  }
+  function nivelAtend(v, base, L) {
+    if (v == null) return 'neutro';
+    return base < L.amostra_minima ? 'ok' : nivelMeta(v, L.atendimento_meta, L.atendimento_critico);
   }
   function nivelAband(v, base, L) {
     if (v == null) return 'neutro';
-    if (base < L.amostra_minima) return 'ok';
-    return nivelAlto(v, L.abandono_atencao, L.abandono_critico);
+    return base < L.amostra_minima ? 'ok' : nivelAcima(v, L.abandono_atencao, L.abandono_critico);
+  }
+  function nivelAsa(v, n_, L) {
+    if (v == null) return 'neutro';
+    return n_ < L.amostra_minima ? 'ok' : nivelAcima(v, L.asa_atencao_s, L.asa_critico_s);
+  }
+  function nivelTransf(v, n_, L) {
+    if (v == null) return 'neutro';
+    return n_ < L.amostra_minima ? 'ok' : nivelAcima(v, L.transf_atencao, L.transf_critico);
   }
   // situacao de uma fila e os motivos (para o realce, o tooltip e os alertas do modo TV)
   function sevFila(f, eq, tx, L) {
@@ -129,25 +250,36 @@
     if (na !== 'ok') sobe(na, f.esperando + ' aguardando (limite ' + (na === 'critico' ? L.aguardando_critico : L.aguardando_atencao) + ')');
     if (f.esperando && !eq.livres) sobe(eq.online.length ? 'alerta' : 'critico', eq.online.length ? 'nenhum atendente livre' : 'nenhum atendente online');
     var ns = nivelSla(tx.sla, tx.base, L);
-    if (ns === 'alerta' || ns === 'critico') sobe(ns, 'SLA de hoje ' + pctTxt(tx.sla) + ' (meta ' + L.sla_meta + '%)');
+    if (ns === 'alerta' || ns === 'critico') sobe(ns, 'nível de serviço de hoje ' + pctTxt(tx.sla) + ' (meta ' + L.sla_meta + '% em ' + L.sla_segundos + ' s)');
+    var nt = nivelAtend(tx.atend, tx.base, L);
+    if (nt === 'alerta' || nt === 'critico') sobe(nt, 'taxa de atendimento de hoje ' + pctTxt(tx.atend) + ' (meta ' + L.atendimento_meta + '%)');
+    var nq = nivelAsa(tx.asa, tx.atendidas, L);
+    if (nq === 'alerta' || nq === 'critico') sobe(nq, 'espera média de hoje ' + dur(tx.asa) + ' (meta até ' + dur(L.asa_atencao_s) + ')');
     var nb = nivelAband(tx.aband, tx.base, L);
-    if (nb === 'alerta' || nb === 'critico') sobe(nb, 'abandono de hoje ' + pctTxt(tx.aband));
+    if (nb === 'alerta' || nb === 'critico') sobe(nb, 'abandono de hoje ' + pctTxt(tx.aband) + ' (meta até ' + L.abandono_atencao + '%)');
     return r;
   }
   function calcula(d) {
-    var L = d.limites, todas = filasVisiveis(d);
-    if (st.fila && !todas.some(function (f) { return String(f.fila) === st.fila; })) st.fila = '';
-    var filas = st.fila ? todas.filter(function (f) { return String(f.fila) === st.fila; }) : todas;
+    var todas = filasVisiveis(d);
+    var antes = st.filas.length;
+    st.filas = st.filas.filter(function (x) { return todas.some(function (f) { return String(f.fila) === x; }); });
+    if (st.filas.length !== antes) gravaFilas();
+    var filas = todas.filter(function (f) { return temFila(f.fila); });
+    var L = limVista(d, filas.map(function (f) { return String(f.fila); }));
     var linhas = filas.map(function (f) {
-      var eq = P.equipeFila(d, f), h = hojeFila(d, f.fila), tx = taxas(h);
-      return { f: f, eq: eq, h: h, tx: tx, sev: sevFila(f, eq, tx, L) };
+      var eq = P.equipeFila(d, f), h = hojeFila(d, f.fila), tx = taxas(h), Lf = limFila(d, String(f.fila));
+      return { f: f, eq: eq, h: h, tx: tx, L: Lf, sev: sevFila(f, eq, tx, Lf) };
     });
     var c = { L: L, todas: todas, filas: linhas, aguardando: 0, maior: 0 };
     linhas.forEach(function (x) { c.aguardando += x.f.esperando; c.maior = Math.max(c.maior, x.f.maior_espera); });
-    if (st.fila && linhas[0]) {
-      var eq = linhas[0].eq;
-      c.online = eq.online.length; c.livres = eq.livres; c.conversa = eq.conversa; c.pausa = eq.pausa;
-      c.tocando = eq.online.filter(function (a) { return a.estado === 'tocando'; }).length;
+    if (st.filas.length) {
+      // atendentes de qualquer uma das filas escolhidas, sem contar duas vezes quem esta em mais de uma
+      var nomes = linhas.map(function (x) { return x.f.nome; });
+      var on = d.agentes.filter(function (a) {
+        return P.OFFLINE.indexOf(a.estado) < 0 && a.filas.some(function (nf) { return nomes.indexOf(nf) >= 0; });
+      });
+      var conta = function (e) { return on.filter(function (a) { return a.estado === e; }).length; };
+      c.online = on.length; c.livres = conta('livre'); c.conversa = conta('em conversa'); c.pausa = conta('pausa'); c.tocando = conta('tocando');
     } else {
       var r = P.resumoVivo(d);
       c.online = r.online.length; c.livres = r.livres; c.conversa = r.conversa; c.pausa = r.pausa;
@@ -159,6 +291,14 @@
     var ob = hs.ontem.total - hs.ontem.aband_curtos;
     c.slaOntem = pctN(hs.ontem.no_sla, ob);
     c.ativas = ativas(d, L);
+    // so as chamadas das filas escolhidas (com filtro de fila, saem as efetuadas e as que ainda estao na URA, que nao tem fila)
+    c.ativasFila = c.ativas.filter(function (a) { return temFila(a.fila); });
+    // chamada na fila: cor pela espera com os limites da fila dela
+    c.ativas.forEach(function (a) {
+      if (a.fase !== 'fila' || !a.fila) return;
+      var Lf = limFila(d, a.fila);
+      a.nivel = nivelAlto(a.espera != null ? a.espera : a.tempo, Lf.espera_atencao_s, Lf.espera_critico_s);
+    });
     return c;
   }
 
@@ -166,7 +306,7 @@
   function ativas(d, L) {
     var out = [];
     d.em_curso.entrantes.forEach(function (c) {
-      out.push({ dir: 'E', numero: c.numero, contato: c.contato || '', atendente: c.atendente || '', ramal: c.ramal || '', fila: String(c.fila || ''),
+      out.push({ dir: 'E', numero: c.numero, contato: c.contato || '', atendente: c.atendente || '', ramal: c.ramal || '', transf: c.transferida_por || '', fila: String(c.fila || ''),
                  fila_nome: c.fila_nome || '', tempo: c.duracao, espera: c.espera, conversa: c.conversa, tronco: c.tronco, fase: c.fase });
     });
     d.em_curso.saidas.forEach(function (c) {
@@ -183,7 +323,7 @@
   function filtraAtivas(l) {
     var dv = soDig(st.busca);
     return l.filter(function (c) {
-      if (st.fila && c.fila !== st.fila) return false;
+      if (!temFila(c.fila)) return false;
       if (st.atendente && c.ramal !== st.atendente) return false;
       if (dv && soDig(c.numero).indexOf(dv) < 0) return false;
       if (!dv && st.busca && (c.numero + ' ' + c.contato).toLowerCase().indexOf(st.busca.toLowerCase()) < 0) return false;
@@ -203,7 +343,8 @@
       { t: 'Nº / cliente', o: function (x) { return x.numero; }, v: function (x) {
           return '<span class="sv-dir sv-dir-' + x.dir + '"' + dica(x.dir === 'E' ? 'Recebida' : 'Efetuada por ramal') + '>' + (x.dir === 'E' ? '↙' : '↗') + '</span> ' + esc(x.numero) +
             (x.contato ? '<br><small class="mudo">' + esc(x.contato) + '</small>' : ''); } },
-      { t: 'Atendente', o: function (x) { return x.atendente || null; }, v: function (x) { return x.atendente ? esc(x.atendente) + (x.ramal ? ' <small class="mudo">' + esc(x.ramal) + '</small>' : '') : '<span class="mudo">—</span>'; } },
+      { t: 'Atendente', o: function (x) { return x.atendente || null; }, v: function (x) { return (x.atendente ? esc(x.atendente) + (x.ramal ? ' <small class="mudo">' + esc(x.ramal) + '</small>' : '') : '<span class="mudo">—</span>') +
+        (x.transf ? '<div class="mudo" style="font-size:12px">transferida por ' + esc(x.transf) + '</div>' : ''); } },
       { t: 'Fila', o: function (x) { return x.fila_nome || null; }, v: function (x) { return x.fila_nome ? esc(x.fila_nome) : '<span class="mudo">—</span>'; } },
       { t: 'Tempo', n: 1, o: function (x) { return x.tempo; }, dica: 'Tempo total da chamada desde que entrou no PBX (inclui URA e fila).',
         v: function (x) { return '<span class="' + (x.longa ? 'sv-txt-alerta' : '') + '">' + dur(x.tempo) + '</span>'; } },
@@ -229,7 +370,7 @@
             (x.sev.motivos.length ? ' <span class="sv-motivo"' + dica('<b>' + esc(ROT_NIVEL[x.sev.n]) + '</b><br>' + x.sev.motivos.map(function (m) { return esc(m.t); }).join('<br>')) + '>' +
               estado(x.sev.n, ROT_NIVEL[x.sev.n]) + '</span>' : ''); } },
       { t: 'Aguardando', n: 1, o: function (x) { return x.f.esperando; }, v: function (x) {
-          return x.f.esperando ? '<b class="sv-txt-' + nivelAlto(x.f.maior_espera, L.espera_atencao_s, L.espera_critico_s) + '">' + x.f.esperando + '</b><br><small class="mudo">maior ' + dur(x.f.maior_espera) + '</small>' : '<span class="mudo">0</span>'; } },
+          return x.f.esperando ? '<b class="sv-txt-' + nivelAlto(x.f.maior_espera, x.L.espera_atencao_s, x.L.espera_critico_s) + '">' + x.f.esperando + '</b><br><small class="mudo">maior ' + dur(x.f.maior_espera) + '</small>' : '<span class="mudo">0</span>'; } },
       { t: 'Livres', n: 1, o: function (x) { return x.eq.livres; }, v: function (x) { return '<span class="' + (x.f.esperando && !x.eq.livres ? 'sv-txt-critico' : '') + '">' + x.eq.livres + '</span>'; } },
       { t: 'Ocupados', n: 1, o: function (x) { return x.eq.conversa + ocupTocando(x.eq); }, dica: 'Em conversa ou tocando agora.', v: function (x) { return x.eq.conversa + ocupTocando(x.eq); } },
       { t: 'Online', n: 1, o: function (x) { return x.eq.online.length; }, dica: 'Atendentes da fila com telefone registrado (livres, ocupados e em pausa).', v: function (x) {
@@ -237,12 +378,18 @@
       { t: 'Atendidas', n: 1, o: function (x) { return x.h.atendidas; }, dica: 'Hoje, nesta fila.', v: function (x) {
           return lk(n(x.h.atendidas), x.h.atendidas && D('entrada', 'Atendidas hoje · ' + x.f.nome, { fila: x.f.fila, desfecho: 'ATENDIDA' }, { hoje: 1 })); } },
       { t: 'Abandonos', n: 1, o: function (x) { return x.h.abandonos; }, dica: 'Hoje. Entre parênteses: taxa de abandono = abandonos ÷ chamadas que entraram na fila.', v: function (x) {
-          var nb = nivelAband(x.tx.aband, x.tx.base, L);
+          var nb = nivelAband(x.tx.aband, x.tx.base, x.L);
           return lk(n(x.h.abandonos), x.h.abandonos && D('entrada', 'Abandonos hoje · ' + x.f.nome, { fila: x.f.fila, desfecho: 'ABANDONO' }, { hoje: 1 })) +
             (x.tx.base ? ' <small class="sv-txt-' + nb + '">(' + pctTxt(x.tx.aband) + ')</small>' : ''); } },
-      { t: 'SLA', n: 1, o: function (x) { return x.tx.sla; }, dica: 'Hoje: atendidas com espera até ' + L.sla_segundos + ' s ÷ chamadas que entraram na fila. Meta ' + L.sla_meta + '%.', v: function (x) {
-          return x.tx.sla == null ? '<span class="mudo">—</span>' : '<b class="sv-txt-' + nivelSla(x.tx.sla, x.tx.base, L) + '">' + pctTxt(x.tx.sla) + '</b>'; } },
-      { t: 'Esp. média', n: 1, o: function (x) { return x.tx.asa; }, dica: 'Hoje: espera média das atendidas (ASA).', v: function (x) { return x.tx.asa == null ? '<span class="mudo">—</span>' : dur(x.tx.asa); } },
+      { t: 'Atendimento', n: 1, o: function (x) { return x.tx.atend; }, dica: 'Hoje: taxa de atendimento = atendidas ÷ elegíveis (entraram na fila − abandonos com menos de ' + L.sla_ignorar_abandono_s + ' s). Meta ≥ ' + L.atendimento_meta + '%.', v: function (x) {
+          return x.tx.atend == null ? '<span class="mudo">—</span>' : '<span class="sv-txt-' + nivelAtend(x.tx.atend, x.tx.base, x.L) + '">' + pctTxt(x.tx.atend) + '</span>'; } },
+      { t: 'SLA', n: 1, o: function (x) { return x.tx.sla; }, dica: 'Hoje: nível de serviço = atendidas com espera até ' + L.sla_segundos + ' s ÷ elegíveis. Meta ≥ ' + L.sla_meta + '%.', v: function (x) {
+          return x.tx.sla == null ? '<span class="mudo">—</span>' : '<b class="sv-txt-' + nivelSla(x.tx.sla, x.tx.base, x.L) + '">' + pctTxt(x.tx.sla) + '</b>'; } },
+      { t: 'Esp. média', n: 1, o: function (x) { return x.tx.asa; }, dica: 'Hoje: espera média das atendidas (ASA). Meta até ' + dur(L.asa_atencao_s) + '.', v: function (x) {
+          return x.tx.asa == null ? '<span class="mudo">—</span>' : '<span class="sv-txt-' + nivelAsa(x.tx.asa, x.tx.atendidas, x.L) + '">' + dur(x.tx.asa) + '</span>'; } },
+      { t: 'Transf.', n: 1, o: function (x) { return x.tx.transf; }, dica: 'Hoje: transferidas ÷ atendidas. Meta até ' + L.transf_atencao + '%. Filas que transferem por função (' + esc(L.transf_filas_excluir || 'nenhuma') + ') não têm meta.', v: function (x) {
+          if (x.h.sem_transf) return '<span class="mudo"' + dica('Fila que transfere por função: fora da meta de transferência.') + '>' + pctTxt(pctN(x.h.repassadas, x.h.atendidas)) + '*</span>';
+          return x.tx.transf == null ? '<span class="mudo">—</span>' : '<span class="sv-txt-' + nivelTransf(x.tx.transf, x.tx.at_tr, x.L) + '">' + pctTxt(x.tx.transf) + '</span>'; } },
       { t: 'Maior esp.', n: 1, o: function (x) { return x.h.esp_max; }, dica: 'Hoje: maior espera de uma chamada encerrada (atendida ou não).', v: function (x) { return x.h.esp_max == null ? '<span class="mudo">—</span>' : dur(x.h.esp_max); } }
     ];
     var corpo = tab('filas', cols, c.filas, 'Nenhuma fila disponível.', function (x) { return (temAba ? 'clicavel ' : '') + 'sv-l-' + x.sev.n; },
@@ -267,7 +414,7 @@
     var L = c.L, s = d.saude, tx = c.tx;
     var nAg = nivelAlto(c.aguardando, L.aguardando_atencao, L.aguardando_critico);
     var nMx = c.aguardando ? nivelAlto(c.maior, L.espera_atencao_s, L.espera_critico_s) : 'ok';
-    var nSla = nivelSla(tx.sla, tx.base, L);
+    var nSla = nivelSla(tx.sla, tx.base, L), nAt = nivelAtend(tx.atend, tx.base, L);
     var nLiv = c.aguardando && !c.livres ? (c.online ? 'alerta' : 'critico') : (c.online ? 'ok' : 'neutro');
     var tend = '';
     if (tx.sla != null && c.slaOntem != null) {
@@ -276,14 +423,17 @@
     }
     var ext = s ? s.canais.externos : null, cap = 0;
     if (s) s.troncos.forEach(function (t) { if (t.max) cap += t.max; });
-    var nAtv = c.ativas.length;
-    var emConv = c.ativas.filter(function (x) { return x.fase === 'conversa'; }).length;
-    var fq = st.fila ? { fila: st.fila } : {};
+    var nAtv = c.ativasFila.length;
+    var emConv = c.ativasFila.filter(function (x) { return x.fase === 'conversa'; }).length;
+    var fq = umaFila() ? { fila: umaFila() } : {};
     fq.em_fila = '1';
     return kpi({ ic: 'fone', rot: 'Chamadas aguardando', val: c.aguardando, n: nAg === 'ok' && nMx !== 'ok' ? 'alerta' : nAg, acao: 'espera',
                  meta: 'Meta: menos de ' + L.aguardando_atencao + ' · crítico a partir de ' + L.aguardando_critico, barra: 100 * c.aguardando / L.aguardando_critico,
                  dica: 'Chamadas aguardando atendimento nas filas agora. Clique para ver quem aguarda.' }) +
-      kpi({ ic: 'alvo', rot: 'SLA de atendimento (hoje)', val: pctTxt(tx.sla), n: nSla, tend: tend, det: D('entrada', 'Entraram em fila hoje', fq, { hoje: 1 }),
+      kpi({ ic: 'pessoas', rot: 'Taxa de atendimento (hoje)', val: pctTxt(tx.atend), n: nAt, det: D('entrada', 'Entraram em fila hoje', fq, { hoje: 1 }),
+            meta: 'Meta: ≥ ' + L.atendimento_meta + '% · crítico abaixo de ' + L.atendimento_critico + '%' + (tx.base ? ' · ' + n(c.hoje.atendidas) + ' de ' + n(tx.base) : ''), barra: tx.atend,
+            dica: 'Atendidas ÷ elegíveis (entraram em fila hoje' + (L.sla_ignorar_abandono_s ? ', menos abandonos com menos de ' + L.sla_ignorar_abandono_s + ' s' : '') + ').' + (tx.base < L.amostra_minima ? '<br>Poucas chamadas: sem alerta.' : '') }) +
+      kpi({ ic: 'alvo', rot: 'Nível de serviço (hoje)', val: pctTxt(tx.sla), n: nSla, tend: tend, det: D('entrada', 'Entraram em fila hoje', fq, { hoje: 1 }),
             meta: 'Meta: ≥ ' + L.sla_meta + '% em até ' + L.sla_segundos + ' s' + (tx.base ? ' · ' + n(tx.base) + ' chamadas' : ''), barra: tx.sla,
             dica: 'Atendidas com espera até ' + L.sla_segundos + ' s ÷ chamadas que entraram em fila hoje' + (L.sla_ignorar_abandono_s ? ' (sem abandonos com menos de ' + L.sla_ignorar_abandono_s + ' s)' : '') +
               '.' + (tend ? '<br>Comparação com ontem até este horário: ' + pctTxt(c.slaOntem) + '.' : '') + (tx.base < L.amostra_minima ? '<br>Poucas chamadas: sem alerta.' : '') }) +
@@ -292,10 +442,11 @@
             dica: 'Quem está há mais tempo aguardando numa fila agora.' }) +
       kpi({ ic: 'pessoas', rot: 'Atendentes disponíveis', val: c.livres + ' <small>/ ' + c.online + '</small>', n: nLiv, acao: 'livres',
             meta: c.conversa + ' em conversa · ' + c.tocando + ' tocando · ' + c.pausa + ' em pausa', barra: c.online ? 100 * c.livres / c.online : 0,
-            dica: 'Livres ÷ online (telefone registrado) nas filas' + (st.fila ? ' da fila escolhida' : '') + '. Ocupação agora: ' + pctTxt(pctN(c.conversa + c.tocando, c.online - c.pausa)) + '.' }) +
+            dica: 'Livres ÷ online (telefone registrado) nas filas' + (st.filas.length ? ' das filas escolhidas' : '') + '. Ocupação agora: ' + pctTxt(pctN(c.conversa + c.tocando, c.online - c.pausa)) + '.' }) +
       kpi({ ic: 'onda', rot: 'Chamadas ativas', val: nAtv, n: 'azul', acao: 'ativas',
-            meta: emConv + ' em conversa' + (ext != null ? ' · ' + ext + (cap ? ' de ' + cap : '') + ' canais de tronco' : ''), barra: cap && ext != null ? 100 * ext / cap : null,
-            dica: 'Chamadas com cliente agora (recebidas e efetuadas)' + (st.fila ? ', na fila escolhida' : '') + '.' + (cap ? '<br>Canais: troncos com limite configurado no PBX somam ' + cap + '.' : '') });
+            meta: emConv + ' em conversa' + (st.filas.length ? ' · só ' + (st.filas.length > 1 ? 'das filas escolhidas' : 'desta fila') : ext != null ? ' · ' + ext + (cap ? ' de ' + cap : '') + ' canais de tronco' : ''),
+            barra: !st.filas.length && cap && ext != null ? 100 * ext / cap : null,
+            dica: 'Chamadas com cliente agora (recebidas e efetuadas)' + (st.filas.length ? ', nas filas escolhidas' : '') + '.' + (cap ? '<br>Canais: troncos com limite configurado no PBX somam ' + cap + '.' : '') });
   }
   function hojeTiles(d) {
     var he = d.hoje.entrada, hs = d.hoje.saida, rec = 0;
@@ -309,12 +460,12 @@
 
   // ============================================================ desempenho
   function carregaDes(forca) {
-    var chave = st.des.horas + '|' + st.fila, D_ = st.des;
+    var fs = st.filas.join(','), chave = st.des.horas + '|' + fs, D_ = st.des;
     if (D_.carregando || (!forca && D_.chave === chave && Date.now() - D_.t < 60000)) return;
     D_.carregando = true;
     if (D_.chave !== chave) { D_.d = null; D_.erro = null; }
-    P.api({ f: 'desempenho', horas: st.des.horas, fila: st.fila }).then(function (r) {
-      if (st.des.horas + '|' + st.fila !== chave) return;
+    P.api({ f: 'desempenho', horas: st.des.horas, fila: fs }).then(function (r) {
+      if (st.des.horas + '|' + st.filas.join(',') !== chave) return;
       D_.d = r; D_.erro = null; D_.t = Date.now(); D_.chave = chave;
     }).catch(function (e) { D_.erro = e.message; D_.t = Date.now(); D_.chave = chave; })
       .then(function () { D_.carregando = false; desenhaDes(true); });
@@ -392,43 +543,47 @@
     if (D_.erro && !r) { el.innerHTML = '<div class="aviso" style="margin:12px 16px">Falha ao carregar o desempenho: ' + esc(D_.erro) + '</div>'; return; }
     if (!r) return;
     D_.desenhado = D_.t + '|' + r.horas;
-    var L = d.limites, t = { recebidas: 0, atendidas: 0, abandonos: 0, em_fila: 0, at_fila: 0, esp_soma: 0, conv_soma: 0, no_sla: 0, aband_curtos: 0, repassadas: 0 };
-    r.serie.forEach(function (s) { Object.keys(t).forEach(function (k) { t[k] += s[k]; }); });
-    var base = t.em_fila - t.aband_curtos, sla = pctN(t.no_sla, base), ab = pctN(t.abandonos - t.aband_curtos, base);
+    var L = limVista(d, filasDoFiltro(d)), t = { recebidas: 0, atendidas: 0, abandonos: 0, em_fila: 0, at_fila: 0, esp_soma: 0, conv_soma: 0, no_sla: 0, aband_curtos: 0, repassadas: 0, at_tr: 0, rep_tr: 0 };
+    r.serie.forEach(function (s) { Object.keys(t).forEach(function (k) { t[k] += +s[k] || 0; }); });
+    var base = t.em_fila - t.aband_curtos, sla = pctN(t.no_sla, base), ab = pctN(t.abandonos - t.aband_curtos, base), atd = pctN(t.at_fila, base);
+    var asa = t.at_fila ? t.esp_soma / t.at_fila : null, aht = t.atendidas ? (t.conv_soma + t.esp_soma) / t.atendidas : null, trf = t.at_tr ? pctN(t.rep_tr, t.at_tr) : null;
+    var excl = L.transf_filas_excluir ? ' Sem as filas que transferem por função (' + esc(L.transf_filas_excluir) + ').' : '';
     var c = calcula(d);
     var ocup = pctN(c.conversa + c.tocando, c.online - c.pausa);
     var passo = r.passo >= 3600 ? 'por hora' : 'a cada ' + (r.passo / 60) + ' min';
     var ind = '<div class="sv-inds">' +
-      indicador('SLA', pctTxt(sla), base ? n(t.no_sla) + ' de ' + n(base) + ' em até ' + r.sla_segundos + ' s' : 'sem chamadas em fila', nivelSla(sla, base, L),
+      indicador('Taxa de atendimento', pctTxt(atd), base ? n(t.at_fila) + ' de ' + n(base) + ' · meta ≥ ' + L.atendimento_meta + '%' : 'sem chamadas em fila', nivelAtend(atd, base, L),
+        'Atendidas na fila ÷ elegíveis (entraram em fila' + (L.sla_ignorar_abandono_s ? ' menos abandonos com menos de ' + L.sla_ignorar_abandono_s + ' s' : '') + '). Meta ≥ ' + L.atendimento_meta + '%, crítico abaixo de ' + L.atendimento_critico + '%.') +
+      indicador('Nível de serviço', pctTxt(sla), base ? n(t.no_sla) + ' de ' + n(base) + ' em até ' + r.sla_segundos + ' s' : 'sem chamadas em fila', nivelSla(sla, base, L),
         'Atendidas na fila com espera até ' + r.sla_segundos + ' s ÷ chamadas que entraram em fila' + (L.sla_ignorar_abandono_s ? ' (menos abandonos com menos de ' + L.sla_ignorar_abandono_s + ' s)' : '') + '.') +
-      indicador('ASA', t.at_fila ? dur(t.esp_soma / t.at_fila) : '—', 'espera média até o atendimento', 'neutro',
-        'Soma da espera na fila das atendidas ÷ atendidas na fila.') +
-      indicador('AHT', t.atendidas ? dur(t.conv_soma / t.atendidas) : '—', 'tempo médio de atendimento', 'neutro',
-        'Soma do tempo de conversa do atendente ÷ atendidas. Não inclui pausa pós-atendimento nem espera em espera (hold): o PBX não registra esses tempos.') +
+      indicador('Espera média (ASA)', asa == null ? '—' : dur(asa), 'meta até ' + dur(L.asa_atencao_s), nivelAsa(asa, t.at_fila, L),
+        'Soma da espera na fila das atendidas ÷ atendidas na fila. Meta até ' + dur(L.asa_atencao_s) + ', crítico acima de ' + dur(L.asa_critico_s) + '.') +
+      indicador('AHT', aht == null ? '—' : dur(aht), 'conversa + espera · monitorar', 'neutro',
+        '(Conversa do atendente + espera) ÷ atendidas. Sem meta: só acompanhamento. O pós-atendimento não entra porque o PBX não o registra (filas sem tempo de pós-atendimento e atendentes sem login).') +
       indicador('Abandono', pctTxt(ab), base ? n(t.abandonos - t.aband_curtos) + ' de ' + n(base) : 'sem chamadas em fila', nivelAband(ab, base, L),
         'Abandonos na fila ÷ chamadas que entraram em fila.') +
-      indicador('Transferência', pctTxt(pctN(t.repassadas, t.atendidas)), t.atendidas ? n(t.repassadas) + ' de ' + n(t.atendidas) + ' atendidas' : 'sem atendidas', 'neutro',
-        'Atendidas que o atendente transferiu para outro ramal ou fila ÷ atendidas.') +
+      indicador('Transferência', pctTxt(trf), t.at_tr ? n(t.rep_tr) + ' de ' + n(t.at_tr) + ' · meta até ' + L.transf_atencao + '%' : 'sem atendidas com meta', nivelTransf(trf, t.at_tr, L),
+        'Atendidas que o atendente transferiu para outro ramal ou fila ÷ atendidas. Meta até ' + L.transf_atencao + '%, crítico acima de ' + L.transf_critico + '%.' + excl) +
       indicador('Ocupação agora', pctTxt(ocup), c.online ? (c.conversa + c.tocando) + ' de ' + (c.online - c.pausa) + ' disponíveis' : 'ninguém online', 'neutro',
         'Atendentes em conversa ou tocando ÷ atendentes online fora de pausa, neste momento. A ocupação do período depende do tempo logado de cada atendente, que o PBX não registra (membros fixos das filas).') +
       '</div>';
     var ser = r.serie.map(function (s) {
-      return { k: s.k, rec: s.recebidas, at: s.atendidas, ab: s.abandonos, esp: s.at_fila ? s.esp_soma / s.at_fila : null, aht: s.atendidas ? s.conv_soma / s.atendidas : null };
+      return { k: s.k, rec: s.recebidas, at: s.atendidas, ab: s.abandonos, esp: s.at_fila ? s.esp_soma / s.at_fila : null, aht: s.atendidas ? (s.conv_soma + s.esp_soma) / s.atendidas : null };
     });
     var vazio = !t.recebidas;
-    var graf = vazio ? '<p class="vazio sv-vazio">Nenhuma chamada encerrada no período' + (st.fila ? ' nesta fila' : '') + '.</p>' :
+    var graf = vazio ? '<p class="vazio sv-vazio">Nenhuma chamada encerrada no período' + (st.filas.length ? ' nas filas escolhidas' : '') + '.</p>' :
       '<div class="sv-graf-g"><div><h3 class="sv-h3">Chamadas ' + passo + '</h3>' + grafLinhas(ser, [
         { k: 'rec', rot: 'Recebidas', cor: 'var(--serie-1)' }, { k: 'at', rot: 'Atendidas', cor: 'var(--serie-3)' }, { k: 'ab', rot: 'Abandonadas', cor: 'var(--serie-2)' }], false, 'Chamadas recebidas, atendidas e abandonadas ' + passo) + '</div>' +
       '<div><h3 class="sv-h3">Tempo médio ' + passo + '</h3>' + grafLinhas(ser, [
         { k: 'esp', rot: 'Espera (ASA)', cor: 'var(--serie-2)' }, { k: 'aht', rot: 'Atendimento (AHT)', cor: 'var(--serie-1)' }], true, 'Tempo médio de espera e de atendimento ' + passo) + '</div>' +
       '<div><h3 class="sv-h3">Atendimento no SLA</h3>' + anelSla(sla, L, base) + '</div></div>' +
-      '<details class="ver-tabela"><summary>Ver tabela</summary><div class="rolagem" style="max-height:300px"><table><thead><tr><th>Início</th><th class="n">Recebidas</th><th class="n">Atendidas</th><th class="n">Abandonadas</th><th class="n">Espera média</th><th class="n">Atendimento médio</th><th class="n">SLA</th></tr></thead><tbody>' +
+      '<details class="ver-tabela"><summary>Ver tabela</summary><div class="rolagem" style="max-height:300px"><table><thead><tr><th>Início</th><th class="n">Recebidas</th><th class="n">Atendidas</th><th class="n">Abandonadas</th><th class="n">Espera média</th><th class="n">AHT</th><th class="n">Nível de serviço</th></tr></thead><tbody>' +
       r.serie.map(function (s) {
         var b = s.em_fila - s.aband_curtos;
         return '<tr><td>' + esc(dh(s.k + ':00')) + '</td><td class="n">' + s.recebidas + '</td><td class="n">' + s.atendidas + '</td><td class="n">' + s.abandonos + '</td><td class="n">' +
-          (s.at_fila ? dur(s.esp_soma / s.at_fila) : '—') + '</td><td class="n">' + (s.atendidas ? dur(s.conv_soma / s.atendidas) : '—') + '</td><td class="n">' + pctTxt(pctN(s.no_sla, b)) + '</td></tr>';
+          (s.at_fila ? dur(s.esp_soma / s.at_fila) : '—') + '</td><td class="n">' + (s.atendidas ? dur((s.conv_soma + s.esp_soma) / s.atendidas) : '—') + '</td><td class="n">' + pctTxt(pctN(s.no_sla, b)) + '</td></tr>';
       }).join('') + '</tbody></table></div></details>';
-    el.innerHTML = ind + graf + '<p class="sv-nota">Chamadas já encerradas, de ' + esc(dh(r.de)) + ' até agora' + (st.fila ? ', só a fila escolhida' : '') +
+    el.innerHTML = ind + graf + '<p class="sv-nota">Chamadas já encerradas, de ' + esc(dh(r.de)) + ' até agora' + (st.filas.length ? ', só as filas escolhidas' : '') +
       '. Histórico atualizado às ' + esc(hm(r.coleta || '')) + ' (a cada minuto).' + (D_.erro ? ' <span class="sv-txt-critico">Última atualização falhou: ' + esc(D_.erro) + '</span>' : '') + '</p>';
   }
 
@@ -467,12 +622,12 @@
     }
     var todas = retornosLista(d), dv = soDig(st.busca);
     var l = todas.filter(function (x) {
-      if (st.fila && x.fila !== st.fila) return false;
+      if (!temFila(x.fila)) return false;
       if (R.sit === 'ABERTAS' ? !ABERTAS[x.situacao] : R.sit !== 'TODAS' && x.situacao !== R.sit) return false;
       if (dv && soDig(x.origem).indexOf(dv) < 0) return false;
       return true;
     });
-    var abertas = todas.filter(function (x) { return ABERTAS[x.situacao] && (!st.fila || x.fila === st.fila); }).length;
+    var abertas = todas.filter(function (x) { return ABERTAS[x.situacao] && temFila(x.fila); }).length;
     var cols = [
       { t: 'Horário', o: function (x) { return x.inicio; }, v: function (x) { return esc(R.dias === 1 ? hm(x.inicio) : dh(x.inicio)); } },
       { t: 'Número', o: function (x) { return x.origem; }, v: function (x) {
@@ -488,6 +643,7 @@
             : x.situacao === 'ENCERRADO' && x.acao ? 'Encerrado por ' + x.acao.usuario + ' em ' + dh(x.acao.ts) + (x.acao.motivo ? ': ' + x.acao.motivo : '') : '';
           return '<span class="sv-sit sv-sit-' + s[0] + '"' + (t ? dica(esc(t)) : '') + '>' + esc(s[1]) + '</span>'; } },
       { t: '', v: function (x) {
+          if (!CONFIG) return '';   // Usuario so visualiza
           var k = x.num8 + '|' + x.inicio;
           if (x.situacao === 'ENCERRADO') return '<button type="button" class="btn peq" data-ret="REABRIR" data-k="' + esc(k) + '">Reabrir</button>';
           if (!ABERTAS[x.situacao]) return '';
@@ -624,28 +780,137 @@
     return cartao('Saúde da telefonia', h, { semPad: true, sub: '<span class="sv-sit sv-sit-' + geral + '">' + cab + '</span>' });
   }
 
-  // ============================================================ limites e metas (administrador)
+  // ============================================================ limites e metas (Administrador e Supervisor)
+  // Alvo "geral" = padrao de todas as filas (so Administrador). Alvo <fila> = alertas proprios da fila: o Supervisor
+  // muda os das filas dele, o Administrador os de qualquer fila. Campo vazio = a fila usa o padrao geral.
+  st.limAlvo = localStorage.getItem('painel-lim-alvo') || '';
+  function alvosLimite(d) {
+    var l = filasVisiveis(d).map(function (f) { return { k: String(f.fila), nome: f.nome }; });
+    if (ADMIN) l.unshift({ k: '', nome: 'Padrão geral (todas as filas)' });
+    return l;
+  }
+  function campoLim(def, k, valor, ph) {
+    var x = def[k];
+    var inp = x[2] === 'filas'
+      ? '<input type="text" name="' + k + '" value="' + esc(valor) + '" inputmode="numeric" pattern="[0-9 ,]*" placeholder="ex.: 200, 219"> <small>códigos</small>'
+      : '<input type="number" name="' + k + '" value="' + esc(valor) + '" min="' + x[3] + '" max="' + x[4] + '" step="' + (x[2] === '%' ? '0.1' : '1') + '"' +
+        (ph != null ? ' placeholder="' + esc(ph) + '"' : ' required') + '> <small>' + esc(x[2]) + '</small>';
+    return '<label' + (x[5] ? dica(esc(x[5])) : '') + '><span>' + esc(x[1]) + '</span><span class="sv-lim-in">' + inp + '</span>' +
+      (ph != null ? '<small class="mudo">' + (valor === '' ? 'usa o padrão geral: ' : 'padrão geral: ') + esc(ph) + ' ' + esc(x[2]) + '</small>' : x[5] ? '<small class="mudo">' + esc(x[5]) + '</small>' : '') + '</label>';
+  }
   function secLimites(d) {
-    var def = d.limites_def || {}, v = d.limites;
-    var campos = Object.keys(def).map(function (k) {
-      var x = def[k];
-      return '<label' + (x[5] ? dica(esc(x[5])) : '') + '><span>' + esc(x[1]) + '</span><span class="sv-lim-in"><input type="number" name="' + k + '" value="' + esc(v[k]) +
-        '" min="' + x[3] + '" max="' + x[4] + '" step="1" required> <small>' + esc(x[2]) + '</small></span>' + (x[5] ? '<small class="mudo">' + esc(x[5]) + '</small>' : '') + '</label>';
-    }).join('');
-    return cartao('Limites e metas', '<form id="sv-lim-form" class="sv-lim" autocomplete="off">' + campos +
-      '<div class="acoes"><button type="submit">Salvar</button></div><p class="msg" id="sv-lim-msg" role="status"></p></form>',
-      { sub: 'valem para todos os usuários: cores, alertas e o SLA' });
+    var def = d.limites_def || {}, v = d.limites, alvos = alvosLimite(d);
+    if (!alvos.length) return cartao('Limites e metas', '<p class="vazio">Nenhuma fila disponível para o seu usuário.</p>');
+    if (!alvos.some(function (a) { return a.k === st.limAlvo; })) st.limAlvo = alvos[0].k;
+    var sel = '<label class="sv-lim-alvo">Aplicar a <select id="sv-lim-alvo">' + alvos.map(function (a) {
+      return '<option value="' + esc(a.k) + '"' + (a.k === st.limAlvo ? ' selected' : '') + '>' + esc(a.nome) + '</option>';
+    }).join('') + '</select></label>';
+    var corpo, sub;
+    if (st.limAlvo === '') {
+      var GRUPOS = [
+        ['comum', 'Comum', 'Valem igual para todas as telas: Dashboard (Supervisor e modo TV), Filas e aviso sonoro. Cada fila pode ter alertas próprios (escolha a fila acima).'],
+        ['dashboard', 'Dashboard', 'Só para Ao vivo: chamadas ativas e saúde da telefonia.'],
+        ['ramais', 'Ramais', 'Cores dos cartões de Ao vivo > Ramais.']
+      ];
+      corpo = GRUPOS.map(function (g) {
+        var ks = Object.keys(def).filter(function (k) { return (def[k][6] || 'comum') === g[0]; });
+        return ks.length ? '<fieldset class="sv-lim-g"><legend>' + esc(g[1]) + '</legend><p class="mudo sv-lim-gd">' + esc(g[2]) + '</p>' +
+          ks.map(function (k) { return campoLim(def, k, v[k], null); }).join('') + '</fieldset>' : '';
+      }).join('');
+      sub = 'padrão de todas as filas: cores, alertas, aviso sonoro e o SLA';
+    } else {
+      var o = (d.limites_fila || {})[st.limAlvo] || {}, ks = d.limites_por_fila || [];
+      var nomeF = alvos.filter(function (a) { return a.k === st.limAlvo; })[0].nome;
+      corpo = '<fieldset class="sv-lim-g"><legend>Alertas da fila ' + esc(nomeF) + '</legend>' +
+        '<p class="mudo sv-lim-gd">Valem para todos que olham esta fila: Supervisor, aba Filas, modo TV e aviso sonoro. ' +
+        'Deixe em branco para usar o padrão geral. O tempo do SLA e as regras de cálculo são iguais para todas as filas.</p>' +
+        ks.filter(function (k) { return def[k]; }).map(function (k) { return campoLim(def, k, o[k] != null ? o[k] : '', v[k]); }).join('') + '</fieldset>';
+      sub = Object.keys(o).length ? Object.keys(o).length + ' valor(es) próprio(s) nesta fila' : 'esta fila usa o padrão geral';
+    }
+    return cartao('Limites e metas', sel + '<form id="sv-lim-form" class="sv-lim" autocomplete="off">' + corpo +
+      '<div class="acoes"><button type="submit">Salvar</button>' +
+      (st.limAlvo !== '' ? '<button type="button" class="btn" id="sv-lim-limpa">Voltar tudo ao padrão geral</button>' : '') +
+      '</div><p class="msg" id="sv-lim-msg" role="status"></p></form>', { sub: sub });
+  }
+  function redesenhaLimites() { var d = P.vivo() || st.ultimoD; if (d && $('#sv-lim-c')) $('#sv-lim-c').innerHTML = secLimites(d); }
+  document.addEventListener('change', function (e) {
+    if (!e.target || e.target.id !== 'sv-lim-alvo') return;
+    st.limAlvo = e.target.value; localStorage.setItem('painel-lim-alvo', st.limAlvo);
+    redesenhaLimites();
+  });
+  function salvaLimites(dados, limpar) {
+    var msg = $('#sv-lim-msg');
+    msg.className = 'msg'; msg.textContent = 'Salvando…';
+    var ch = st.limAlvo === '' ? P.apiPost('limites_salvar', dados) : P.apiPost('limites_fila_salvar', { fila: st.limAlvo, valores: dados });
+    ch.then(function () {
+      st.des.t = 0;
+      return P.atualizaVivo();
+    }).then(function () {
+      redesenhaLimites();
+      var m = $('#sv-lim-msg');
+      if (m) { m.className = 'msg ok'; m.textContent = limpar ? 'A fila voltou a usar o padrão geral.' : 'Salvo. Os indicadores já usam os valores novos.'; }
+    }).catch(function (er) { var m = $('#sv-lim-msg'); if (m) { m.className = 'msg erro'; m.textContent = er.message; } });
   }
   document.addEventListener('submit', function (e) {
     if (!e.target || e.target.id !== 'sv-lim-form') return;
     e.preventDefault();
-    var f = e.target, dados = {}, msg = $('#sv-lim-msg');
-    $$('input', f).forEach(function (i) { dados[i.name] = i.value; });
+    var dados = {};
+    $$('input', e.target).forEach(function (i) { dados[i.name] = i.value; });
+    salvaLimites(dados, false);
+  });
+  document.addEventListener('click', function (e) {
+    if (!e.target || e.target.id !== 'sv-lim-limpa') return;
+    var b = e.target;
+    if (!b.dataset.conf) { b.dataset.conf = '1'; b.textContent = 'Confirmar: apagar os valores desta fila'; return; }
+    salvaLimites({}, true);
+  });
+
+  // ---- Ver tela (TightVNC): caminho do tvnviewer.exe
+  function secVnc() {
+    return cartao('Ver tela (TightVNC)', '<form id="sv-vnc-form" class="sv-lim" autocomplete="off"><div id="sv-vnc-c"><p class="vazio">Carregando…</p></div></form>',
+      { sub: 'caminho do tvnviewer.exe e senha usados pelo botão Ver tela' });
+  }
+  function carregaVnc() {
+    P.api({ f: 'vnc' }).then(desenhaVnc).catch(function (er) { var c = $('#sv-vnc-c'); if (c) c.innerHTML = '<div class="aviso">' + esc(er.message) + '</div>'; });
+  }
+  function desenhaVnc(r) {
+    var c = $('#sv-vnc-c');
+    if (!c) return;
+    var ex = 'C:\\Program Files\\TightVNC\\tvnviewer.exe';
+    var campo = function (alvo, rot, val, ajuda) {
+      return '<label><span>' + rot + '</span><span class="sv-lim-in sv-vnc-in"><input type="text" name="' + alvo + '" value="' + esc(val) + '" placeholder="' + esc(ex) + '" spellcheck="false"></span>' +
+        '<small class="mudo">' + ajuda + '</small></label>';
+    };
+    c.innerHTML = '<fieldset class="sv-lim-g"><legend>Caminho do tvnviewer.exe</legend>' +
+      '<p class="mudo sv-lim-gd">O painel manda este caminho para o computador onde você clica em Ver tela. ' +
+      'O computador precisa do <b>ver-tela</b> instalado uma vez (instalar.cmd), que guarda a senha do VNC. ' +
+      'Só é aceito um arquivo <b>tvnviewer.exe</b> num disco do computador (C:\\…).</p>' +
+      campo('meu', 'Só para mim', r.meu, 'Em branco: usa o padrão' + (r.padrao ? ' (' + esc(r.padrao) + ')' : ' do computador (configurar.cmd)') + '.') +
+      (r.pode_padrao ? campo('padrao', 'Padrão para todos', r.padrao, 'Vale para quem não definiu o próprio. Em branco: o configurado em cada computador ou o lugar padrão do TightVNC.') : '') +
+      '<p class="mudo">Em uso agora para você: <b>' + (r.efetivo ? esc(r.efetivo) : 'o configurado neste computador') + '</b></p></fieldset>' +
+      '<fieldset class="sv-lim-g"><legend>Senha do VNC</legend>' +
+      (r.pode_padrao
+        ? '<p class="mudo sv-lim-gd">Uma senha para todos os acessos. Supervisores usam sem ver: ela não aparece em nenhuma tela, só vai para o TightVNC ao clicar em Ver tela.</p>' +
+          '<label><span>' + (r.senha_definida ? 'Trocar a senha' : 'Senha') + '</span><span class="sv-lim-in sv-vnc-in"><input type="password" name="senha" autocomplete="new-password" placeholder="' + (r.senha_definida ? 'deixe em branco para manter' : 'senha do VNC dos operadores') + '"></span>' +
+          '<small class="mudo">' + (r.senha_definida ? 'Definida' + (r.senha_quem ? ' por ' + esc(r.senha_quem) : '') + '.' : 'Ainda não definida: o TightVNC pede a senha a cada conexão.') + '</small></label>' +
+          (r.senha_definida ? '<label class="sv-vnc-rem"><input type="checkbox" name="remover"> Remover a senha</label>' : '')
+        : '<p class="mudo sv-lim-gd">' + (r.senha_definida ? 'Definida pelo administrador: o Ver tela entra direto, sem pedir senha.' : 'O administrador ainda não definiu: o TightVNC vai pedir a senha.') + '</p>') +
+      '</fieldset>' +
+      '<p class="mudo">Cada computador precisa do ver-tela instalado uma vez: <a href="ver-tela.zip" download>baixar o ver-tela</a> (descompacte e rode instalar.cmd).</p>' +
+      '<div class="acoes"><button type="submit">Salvar caminho</button></div><p class="msg" id="sv-vnc-msg" role="status"></p>';
+  }
+  document.addEventListener('submit', function (e) {
+    if (!e.target || e.target.id !== 'sv-vnc-form') return;
+    e.preventDefault();
+    var f = e.target, msg = $('#sv-vnc-msg');
     msg.className = 'msg'; msg.textContent = 'Salvando…';
-    P.apiPost('limites_salvar', dados).then(function () {
-      msg.className = 'msg ok'; msg.textContent = 'Salvo. Os indicadores já usam os valores novos.';
-      st.des.t = 0; P.atualizaVivo();
-    }).catch(function (er) { msg.className = 'msg erro'; msg.textContent = er.message; });
+    var ch = P.apiPost('vnc_salvar', { alvo: 'meu', caminho: f.elements.meu.value });
+    if (f.elements.padrao) ch = ch.then(function () { return P.apiPost('vnc_salvar', { alvo: 'padrao', caminho: f.elements.padrao.value }); });
+    if (f.elements.senha && (f.elements.senha.value || (f.elements.remover && f.elements.remover.checked))) {
+      ch = ch.then(function () { return P.apiPost('vnc_salvar', { alvo: 'senha', senha: f.elements.senha.value, remover: !!(f.elements.remover && f.elements.remover.checked) }); });
+    }
+    ch.then(function (r) { desenhaVnc(r); var m = $('#sv-vnc-msg'); m.className = 'msg ok'; m.textContent = 'Salvo.'; })
+      .catch(function (er) { msg.className = 'msg erro'; msg.textContent = er.message; });
   });
 
   // ============================================================ modo Supervisor
@@ -659,10 +924,13 @@
     return '<div class="lay sv"><div id="sv-menu" class="sv-menu"></div><div class="lay-main">' +
       '<div id="sv-avisos"></div>' +
       '<div class="sv-filtros" role="search">' +
-        '<label>Fila <select id="sv-f-fila"><option value="">Todas</option></select></label>' +
+        '<div class="sv-ms"><button type="button" class="sv-ms-b" id="sv-ms-b" aria-haspopup="true" aria-expanded="false" aria-controls="sv-ms-p">' +
+          '<span>Filas</span> <b id="sv-ms-txt">Todas</b> <span aria-hidden="true">▾</span></button>' +
+          '<div class="sv-ms-p" id="sv-ms-p" hidden><div id="sv-ms-l" class="sv-ms-l"></div>' +
+          '<div class="sv-ms-a"><button type="button" class="lk" id="sv-ms-todas">Todas as filas</button><button type="button" class="btn peq" id="sv-ms-ok">OK</button></div></div></div>' +
         '<label>Atendente <select id="sv-f-ag"><option value="">Todos</option></select></label>' +
         '<label>Telefone <input type="search" id="sv-f-busca" placeholder="buscar número" inputmode="tel"></label>' +
-        '<button type="button" class="btn peq" id="sv-f-limpar">Limpar</button><span class="sv-f-info" id="sv-f-info"></span></div>' +
+        botaoSom('sv-som') + '<button type="button" class="btn peq" id="sv-f-limpar">Limpar</button><span class="sv-f-info" id="sv-f-info"></span></div>' +
       '<div id="sv-kpis" class="sv-kpis" data-s="kpis"></div>' +
       '<div id="sv-hoje" class="tiles sv-hoje" data-s="hoje"></div>' +
       '<div class="sv-g sv-g1"><div id="sv-ativas" data-s="ativas"></div><div id="sv-filas" data-s="filas"></div></div>' +
@@ -673,7 +941,8 @@
           ' <button type="button" class="lk sv-ver-todas" data-vivo-sec2="retornar">Ver todas ›</button>' }) + '</div>' +
       '<div id="sv-saude" data-s="saude"></div></div>' +
       '<div class="sv-g sv-g0"><div id="sv-ura" data-s="ura"></div></div>' +
-      '<div id="sv-lim" data-s="limites"></div></div></div>';
+      '<div class="sv-g sv-g0"><div id="sv-ramais" data-s="ramais"></div></div>' +
+      '</div></div>';
   }
   function opcoes(sel, lista, valor, todos) {
     var h = '<option value="">' + todos + '</option>' + lista.map(function (o) { return '<option value="' + esc(o[0]) + '">' + esc(o[1]) + '</option>'; }).join('');
@@ -684,20 +953,23 @@
   function menu(d, c) {
     var naUra = d.em_curso.entrantes.filter(function (x) { return x.fase === 'ura'; }).length;
     var nCrit = c.filas.filter(function (x) { return x.sev.n !== 'ok'; }).length;
-    var abertas = st.ret.d ? retornosLista(d).filter(function (x) { return ABERTAS[x.situacao] && (!st.fila || x.fila === st.fila); }).length : null;
+    var abertas = st.ret.d ? retornosLista(d).filter(function (x) { return ABERTAS[x.situacao] && temFila(x.fila); }).length : null;
     var itS = d.saude ? itensSaude(d) : [], gS = 'ok';
     itS.forEach(function (x) { gS = pior(gS, x.n); });
     var itens = [
       { k: 'geral', nome: 'Supervisor', det: 'visão geral da operação' },
       { k: 'tv', nome: 'TV / Wallboard', det: 'indicadores grandes, para telão' },
-      { k: 'ativas', nome: 'Chamadas ativas', det: c.ativas.length + ' agora', marca: c.ativas.length ? String(c.ativas.length) : '' },
+      { k: 'ativas', nome: 'Chamadas ativas', det: c.ativasFila.length + ' agora', marca: c.ativasFila.length ? String(c.ativasFila.length) : '' },
       { k: 'filas', nome: 'Filas', det: c.livres + ' livres · ' + c.online + ' online', marca: c.aguardando ? c.aguardando + ' aguardando' : '', alerta: nCrit > 0 },
-      { k: 'desempenho', nome: 'Desempenho', det: 'SLA, ASA, AHT e abandono' },
+      { k: 'desempenho', nome: 'Desempenho', det: 'atendimento, SLA, ASA, AHT, abandono' },
       { k: 'retornar', nome: 'Para retornar', det: abertas == null ? 'perdidas sem retorno' : abertas + ' aberta' + (abertas === 1 ? '' : 's'), marca: abertas ? String(abertas) : '' }
     ];
     if (d.ura && !RESTRITO) itens.push({ k: 'ura', nome: 'URA', det: naUra + ' no menu agora · ' + n(d.ura.total) + ' hoje' });
+    if (RAMAIS) {
+      var rl = d.ramais_lista || [], rUso = rl.filter(function (r) { return r.estado === 'em ligação'; }).length;
+      itens.push({ k: 'ramais', nome: 'Ramais', det: rUso + ' em ligação · ' + rl.length + ' ramais' });
+    }
     if (d.saude) itens.push({ k: 'saude', nome: 'Saúde da telefonia', det: { ok: 'tudo normal', alerta: 'atenção', critico: 'crítico' }[gS], alerta: gS === 'critico' });
-    if (ADMIN) itens.push({ k: 'limites', nome: 'Limites e metas', det: 'cores, alertas e SLA' });
     itens.forEach(function (i) { i.sel = i.k === st.sec; });
     var idade = (Date.now() - P.vivoEm()) / 1000, falha = P.falhaVivo();
     var nv = falha || idade > 20 ? 'critico' : d.erro ? 'alerta' : 'ok';
@@ -712,14 +984,16 @@
     root.classList.toggle('sv-uma', st.sec !== 'geral');
     $$('[data-s]', root).forEach(function (el) {
       var s = el.getAttribute('data-s'), ok;
-      if (s === 'kpis') ok = true;
+      if (s === 'kpis') ok = st.sec !== 'ramais';   // Ramais tem os proprios indicadores e filtros
+      else if (s === 'ramais') ok = st.sec === 'ramais';
       else if (s === 'hoje') ok = st.sec === 'geral';
-      else if (s === 'limites') ok = st.sec === 'limites' && ADMIN;
       else if (s === 'ura') ok = (st.sec === 'geral' || st.sec === 'ura') && !!(d.ura && !RESTRITO);
       else if (s === 'saude') ok = (st.sec === 'geral' || st.sec === 'saude') && !!d.saude;
       else ok = st.sec === 'geral' || st.sec === s;
       el.hidden = !ok;
     });
+    var fl = $('.sv-filtros', root);
+    if (fl) fl.hidden = st.sec === 'ramais';
     $$('.sv-g', root).forEach(function (g) { g.hidden = !$$('[data-s]', g).some(function (x) { return !x.hidden; }); });
     var vt = $('.sv-ver-todas', root);
     if (vt) vt.hidden = st.sec !== 'geral';
@@ -732,13 +1006,14 @@
     $('#sv-menu').innerHTML = menu(d, c);
     $('#sv-avisos').innerHTML = (d.erro ? '<div class="aviso">Sem conexão com o Asterisk: ' + esc(d.erro) + '. Os números ao vivo podem estar incompletos.</div>' : '') +
       (RESTRITO ? '' : P.avisoCanais(d));
-    opcoes($('#sv-f-fila'), c.todas.map(function (f) { return [String(f.fila), f.nome]; }), st.fila, 'Todas');
+    desenhaFiltroFilas(c.todas);
     var ags = {};
     d.agentes.forEach(function (a) { if (P.OFFLINE.indexOf(a.estado) < 0) ags[a.ramal] = a.nome; });
     d.em_curso.saidas.forEach(function (s) { if (!ags[s.ramal]) ags[s.ramal] = s.nome || s.ramal; });
     opcoes($('#sv-f-ag'), Object.keys(ags).map(function (r) { return [r, ags[r] + ' (' + r + ')']; }).sort(function (a, b) { return a[1].localeCompare(b[1]); }), st.atendente, 'Todos');
     var info = [];
-    if (st.fila) info.push('fila: indicadores, chamadas, filas, desempenho e retornos');
+    if (st.filas.length) info.push((st.filas.length > 1 ? 'filas' : 'fila') + ': indicadores, chamadas, filas, desempenho, retornos e aviso sonoro');
+    if (st.som && P.audioBloqueado()) info.push('clique em qualquer lugar da página para liberar o som');
     if (st.atendente) info.push('atendente: chamadas ativas');
     if (st.busca) info.push('telefone: chamadas ativas e retornos');
     $('#sv-f-info').textContent = info.length ? 'Filtrando ' + info.join(' · ') : '';
@@ -748,7 +1023,7 @@
     if (st.sec === 'geral' || st.sec === 'filas') $('#sv-filas').innerHTML = secFilas(d, c);
     if ((st.sec === 'geral' || st.sec === 'ura') && d.ura && !RESTRITO) $('#sv-ura').innerHTML = secUra(d);
     if ((st.sec === 'geral' || st.sec === 'saude') && d.saude) $('#sv-saude').innerHTML = secSaude(d);
-    if (st.sec === 'limites' && ADMIN && !st.limDesenhado) { $('#sv-lim').innerHTML = secLimites(d); st.limDesenhado = true; }
+    if (st.sec === 'ramais' && P.desenhaRamais) P.desenhaRamais(d);
     visiveis(d);
     if (st.sec === 'geral' || st.sec === 'desempenho') { carregaDes(false); desenhaDes(false); }
     if (st.sec === 'geral' || st.sec === 'retornar') { carregaRet(false); desenhaRet(); }
@@ -759,17 +1034,17 @@
     var sec = $('#aba-vivo');
     if (st.montado !== 'tv' || !$('.tv', sec)) {
       sec.innerHTML = '<div class="tv"><header class="tv-cab"><div class="tv-tit">' + svg(IC.fone) + '<div><b>Telefonia</b><span id="tv-sub"></span></div></div>' +
-        '<div class="tv-hora" id="tv-rel-h"></div><div class="tv-rel" id="tv-rel"></div><div class="tv-acoes"><button type="button" class="btn" id="tv-cheia">Tela cheia</button>' +
+        '<div class="tv-hora" id="tv-rel-h"></div><div class="tv-rel" id="tv-rel"></div><div class="tv-acoes">' + botaoSom('tv-som') + '<button type="button" class="btn" id="tv-cheia">Tela cheia</button>' +
         '<button type="button" class="btn" id="tv-sair">Sair do modo TV</button></div></header>' +
-        '<div id="tv-kpis" class="tv-kpis"></div><div class="tv-g"><section class="tv-bloco"><h2>Filas</h2><div id="tv-filas"></div></section>' +
-        '<section class="tv-bloco"><h2>Alertas</h2><div id="tv-alertas"></div></section></div></div>';
+        '<div id="tv-kpis" class="tv-kpis"></div><div class="tv-g"><section class="tv-bloco"><h2>Ligações em espera <span id="tv-esp-n"></span></h2><div id="tv-espera"></div></section>' +
+        '<section class="tv-bloco"><h2>Filas</h2><div id="tv-filas"></div></section></div></div>';
       st.montado = 'tv';
     }
     $$('.aviso-rede', sec).forEach(function (x) { x.remove(); });
     var c = calcula(d), L = c.L, tx = c.tx;
-    $('#tv-sub').textContent = st.fila ? 'Fila ' + (c.filas[0] ? c.filas[0].f.nome : '') : 'Todas as filas';
+    $('#tv-sub').textContent = st.filas.length ? (st.filas.length > 1 ? 'Filas ' : 'Fila ') + txtFilas(c.todas) : 'Todas as filas';
     var falha = P.falhaVivo();
-    $('#tv-rel').innerHTML = estado(falha || d.erro ? 'critico' : 'ok', 'Atualizado às ' + esc(d.ts.substr(11, 8)));
+    $('#tv-rel').innerHTML = estado(falha || d.erro ? 'critico' : 'ok', (falha ? 'Sem atualizar: ' + esc(falha) + ' · ' : d.erro ? 'Sem conexão com o Asterisk · ' : '') + 'Atualizado às ' + esc(d.ts.substr(11, 8)));
     var big = function (rot, val, nv, det) {
       return '<div class="tv-kpi sv-k-' + nv + '"><span class="r">' + esc(rot) + '</span><span class="v">' + val + '</span><span class="d">' +
         (nv === 'alerta' || nv === 'critico' ? estado(nv, ROT_NIVEL[nv]) + ' · ' : '') + (det || '') + '</span></div>';
@@ -777,28 +1052,49 @@
     var nAg = nivelAlto(c.aguardando, L.aguardando_atencao, L.aguardando_critico);
     var nMx = c.aguardando ? nivelAlto(c.maior, L.espera_atencao_s, L.espera_critico_s) : 'ok';
     var nLiv = c.aguardando && !c.livres ? (c.online ? 'alerta' : 'critico') : 'ok';
+    // em atendimento: com filtro de fila, so as chamadas que estao com atendentes dessas filas; as que entraram pela fila e
+    // foram transferidas para outro setor aparecem a parte (ex.: uma fila de triagem atende e repassa para outra)
+    var emConv = c.ativasFila.filter(function (x) { return x.fase === 'conversa'; }), nAtd = emConv.length, detAtd = c.ativasFila.length + ' chamadas ativas';
+    if (st.filas.length) {
+      var nomesF = c.filas.map(function (x) { return x.f.nome; }), ramaisF = {};
+      d.agentes.forEach(function (a) { if (a.ramal && a.filas.some(function (nf) { return nomesF.indexOf(nf) >= 0; })) ramaisF[String(a.ramal)] = 1; });
+      var fora = emConv.filter(function (x) { return x.ramal && !ramaisF[String(x.ramal)]; }).length;
+      nAtd = emConv.length - fora;
+      detAtd = fora ? '+' + fora + ' transferida' + (fora > 1 ? 's' : '') + ' para outros setores' : 'com atendentes ' + (st.filas.length > 1 ? 'destas filas' : 'desta fila');
+    }
+    // ordem pedida: Aguardando / Disponiveis (so os livres) / Maior espera / Em atendimento / Abandono / SLA / Atendimento
     $('#tv-kpis').innerHTML =
       big('Aguardando', c.aguardando, nAg, 'limite ' + L.aguardando_atencao) +
+      big('Disponíveis / Online', c.livres + '<small class="tv-de"> / ' + c.online + '</small>', nLiv, 'livres de ' + c.online + ' online') +
       big('Maior espera', c.aguardando ? dur(c.maior) : '0:00', nMx, 'limite ' + dur(L.espera_atencao_s)) +
+      big('Em atendimento', nAtd, 'ok', detAtd) +
+      big('Abandono hoje', pctTxt(tx.aband), nivelAband(tx.aband, tx.base, L), n(c.hoje.abandonos) + ' abandonos') +
       big('SLA hoje', pctTxt(tx.sla), nivelSla(tx.sla, tx.base, L), 'meta ' + L.sla_meta + '% em ' + L.sla_segundos + ' s') +
-      big('Disponíveis', c.livres + '<small>/' + c.online + '</small>', nLiv, c.conversa + ' em conversa · ' + c.pausa + ' pausa') +
-      big('Em atendimento', c.ativas.filter(function (x) { return x.fase === 'conversa'; }).length, 'ok', c.ativas.length + ' chamadas ativas') +
-      big('Abandono hoje', pctTxt(tx.aband), nivelAband(tx.aband, tx.base, L), n(c.hoje.abandonos) + ' abandonos');
+      big('Atendimento hoje', pctTxt(tx.atend), nivelAtend(tx.atend, tx.base, L), 'meta ' + L.atendimento_meta + '%');
+
+    // ligacoes em espera: todas, uma por linha, a mais antiga primeiro
+    var esp = [];
+    c.filas.forEach(function (x) { (x.f.chamadas || []).forEach(function (ch) { esp.push({ fila: x.f.nome, ch: ch, L: x.L }); }); });
+    esp.sort(function (a, b) { return b.ch.espera - a.ch.espera; });
+    $('#tv-esp-n').textContent = esp.length ? '· ' + esp.length : '';
+    $('#tv-espera').innerHTML = esp.length ? '<div class="tv-filas">' + '<div class="tv-e tv-f-cab"><span>Número</span><span>Fila</span><span>Posição</span><span>Espera</span></div>' +
+      esp.map(function (e) {
+        var nv = nivelAlto(e.ch.espera, e.L.espera_atencao_s, e.L.espera_critico_s);
+        return '<div class="tv-e sv-l-' + nv + '"><span class="tv-e-num">' + esc(e.ch.numero || 'desconhecido') + (e.ch.nome ? '<small>' + esc(e.ch.nome) + '</small>' : '') + '</span>' +
+          '<span>' + esc(e.fila) + '</span><span>' + e.ch.posicao + 'º</span><span class="sv-txt-' + nv + '">' + dur(e.ch.espera) + '</span></div>';
+      }).join('') + '</div>' : '<div class="tv-al tv-al-ok">' + estado('ok', 'Ninguém aguardando agora.') + '</div>';
+
+    // filas: aguardando | SLA de hoje
     var ordem = { critico: 0, alerta: 1, ok: 2 };
     var fl = c.filas.slice().sort(function (a, b) { return (ordem[a.sev.n] - ordem[b.sev.n]) || (b.f.esperando - a.f.esperando) || a.f.nome.localeCompare(b.f.nome); });
-    $('#tv-filas').innerHTML = fl.length ? '<div class="tv-filas">' + '<div class="tv-f tv-f-cab"><span>Fila</span><span>Aguard.</span><span>Maior espera</span><span>Livres</span><span>SLA</span></div>' +
+    $('#tv-filas').innerHTML = fl.length ? '<div class="tv-filas">' + '<div class="tv-q tv-f-cab"><span>Fila</span><span>Aguardando</span><span>SLA</span></div>' +
       fl.map(function (x) {
-        return '<div class="tv-f sv-l-' + x.sev.n + '"><span class="tv-f-nm sv-b-' + x.sev.n + '">' + esc(x.f.nome) + '</span><span>' + x.f.esperando + '</span><span>' +
-          (x.f.esperando ? dur(x.f.maior_espera) : '—') + '</span><span>' + x.eq.livres + '<small>/' + x.eq.online.length + '</small></span><span class="sv-txt-' + nivelSla(x.tx.sla, x.tx.base, L) + '">' + pctTxt(x.tx.sla) + '</span></div>';
+        var na = x.f.esperando ? nivelAlto(x.f.esperando, x.L.aguardando_atencao, x.L.aguardando_critico) : 'ok';
+        if (x.f.esperando && na === 'ok') na = nivelAlto(x.f.maior_espera, x.L.espera_atencao_s, x.L.espera_critico_s);
+        return '<div class="tv-q sv-l-' + x.sev.n + '"><span class="tv-f-nm sv-b-' + x.sev.n + '">' + esc(x.f.nome) + '</span>' +
+          '<span class="' + (x.f.esperando ? 'sv-txt-' + na : 'mudo') + '">' + x.f.esperando + '</span>' +
+          '<span class="sv-txt-' + nivelSla(x.tx.sla, x.tx.base, x.L) + '">' + pctTxt(x.tx.sla) + '</span></div>';
       }).join('') + '</div>' : '<p class="vazio">Nenhuma fila.</p>';
-    var al = [];
-    if (falha) al.push({ n: 'critico', t: 'Painel sem atualizar: ' + falha });
-    if (d.erro) al.push({ n: 'critico', t: 'Sem conexão com o Asterisk' });
-    c.filas.forEach(function (x) { x.sev.motivos.forEach(function (m) { al.push({ n: m.n, t: x.f.nome + ': ' + m.t }); }); });
-    itensSaude(d).forEach(function (x) { if (x.n === 'alerta' || x.n === 'critico') al.push({ n: x.n, t: x.rot + ': ' + x.val }); });
-    al.sort(function (a, b) { return ordem[a.n] - ordem[b.n]; });
-    $('#tv-alertas').innerHTML = al.length ? al.slice(0, 8).map(function (a) { return '<div class="tv-al tv-al-' + a.n + '">' + estado(a.n, a.t) + '</div>'; }).join('') +
-      (al.length > 8 ? '<p class="mudo">+ ' + (al.length - 8) + ' alertas</p>' : '') : '<div class="tv-al tv-al-ok">' + estado('ok', 'Nenhum alerta. Operação normal.') + '</div>';
   }
   function entraTv() { st.modo = 'tv'; localStorage.setItem('painel-modo', 'tv'); document.body.classList.add('modo-tv'); redesenha(); }
   function saiTv() {
@@ -825,9 +1121,18 @@
       $$('[data-des-h]').forEach(function (x) { x.setAttribute('aria-pressed', String(x === h)); });
       carregaDes(true); desenhaDes(true); return;
     }
+    if (t.closest('#sv-ms-b')) { abreFiltroFilas($('#sv-ms-p').hidden); return; }
+    if (t.closest('#sv-ms-ok')) { abreFiltroFilas(false); return; }
+    if (t.closest('#sv-ms-todas')) { st.filas = []; gravaFilas(); st.somNv = 0; carregaDes(true); redesenha(); return; }
+    if (!t.closest('#sv-ms-p')) abreFiltroFilas(false);
+    if (t.closest('[data-som]')) {
+      st.som = !st.som; localStorage.setItem('painel-sv-som', st.som ? '1' : '0'); st.somNv = 0; st.somT = 0;
+      if (st.som) P.bip(1, 880); // mostra como soa e libera o audio no navegador
+      marcaSom(); redesenha(); return;
+    }
     if (t.closest('#sv-recarrega')) { P.atualizaVivo(); carregaRet(true); carregaDes(true); return; }
     if (t.closest('#sv-f-limpar')) {
-      st.fila = ''; st.atendente = ''; st.busca = ''; localStorage.setItem('painel-sv-fila', '');
+      st.filas = []; st.atendente = ''; st.busca = ''; gravaFilas(); abreFiltroFilas(false);
       $('#sv-f-busca').value = ''; carregaDes(true); redesenha(); return;
     }
     var g = t.closest('[data-gaveta]');
@@ -840,7 +1145,12 @@
   });
   document.addEventListener('change', function (e) {
     var id = e.target && e.target.id;
-    if (id === 'sv-f-fila') { st.fila = e.target.value; localStorage.setItem('painel-sv-fila', st.fila); carregaDes(true); redesenha(); }
+    var mf = e.target && e.target.getAttribute && e.target.getAttribute('data-ms-fila');
+    if (mf != null) {
+      st.filas = $$('[data-ms-fila]').filter(function (i) { return i.checked; }).map(function (i) { return i.getAttribute('data-ms-fila'); });
+      if (st.filas.length && st.filas.length === $$('[data-ms-fila]').length) st.filas = []; // todas marcadas = todas
+      gravaFilas(); st.somNv = 0; carregaDes(true); redesenha();
+    }
     else if (id === 'sv-f-ag') { st.atendente = e.target.value; redesenha(); }
     else if (id === 'sv-r-dias') { st.ret.dias = +e.target.value; localStorage.setItem('painel-sv-ret-dias', st.ret.dias); st.ret.d = null; carregaRet(true); desenhaRet(); }
     else if (id === 'sv-r-sit') { st.ret.sit = e.target.value; desenhaRet(); }
@@ -848,7 +1158,12 @@
   document.addEventListener('input', function (e) {
     if (e.target && e.target.id === 'sv-f-busca') { st.busca = e.target.value.trim(); redesenha(); }
   });
-  document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && st.modo === 'tv' && P.aba() === 'vivo') saiTv(); });
+  document.addEventListener('keydown', function (e) {
+    if (e.key !== 'Escape') return;
+    var p = $('#sv-ms-p');
+    if (p && !p.hidden) { abreFiltroFilas(false); $('#sv-ms-b').focus(); return; }
+    if (st.modo === 'tv' && P.aba() === 'vivo') saiTv();
+  });
 
   function redesenha() { if (st.ultimoD) desenha(st.ultimoD); }
   function desenha(d) {
@@ -856,6 +1171,15 @@
     if (!d.limites) return;
     if (st.modo === 'tv') { document.body.classList.add('modo-tv'); desenhaTv(d); }
     else { document.body.classList.remove('modo-tv'); desenhaSup(d); }
+    verificaSom(calcula(d));
   }
-  window.PainelSupervisor = { desenha: desenha };
+  // aba Configuracoes > Limites e metas (Administrador: padrao geral e qualquer fila; Supervisor: as filas dele) e Ver tela
+  function limites(el) {
+    var d = P.vivo();
+    if (!CONFIG || !d || !d.limites) return false;
+    el.innerHTML = '<div id="sv-lim-c">' + secLimites(d) + '</div>' + secVnc();
+    carregaVnc();
+    return true;
+  }
+  window.PainelSupervisor = { desenha: desenha, limites: limites, somLigado: function () { return st.som; } };
 })();

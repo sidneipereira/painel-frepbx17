@@ -13,3 +13,6 @@ inicio_historico=2026-01-01
 troncos=
 ; números de origem que não contam como chamada (ex.: linha usada por um monitor de linhas)
 origens_ignorar=
+; contextos que entregam a ligacao a um app ARI com Stasis() (ex.: o de um Custom Destination), separados por virgula;
+; a chamada que fica ali sem atender nao gera CDR e e lida do CEL. Vazio desliga.
+contextos_stasis=

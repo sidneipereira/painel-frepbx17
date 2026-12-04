@@ -74,6 +74,7 @@ chmod 750 "$ETC"; chown root:asterisk "$ETC"
 my painel < sql/schema.sql
 my -e "GRANT ALL ON painel.* TO 'painel_rw'@'localhost';
        GRANT SELECT ON asteriskcdrdb.cdr TO 'painel_rw'@'localhost';
+       GRANT SELECT ON asteriskcdrdb.cel TO 'painel_rw'@'localhost';
        GRANT SELECT ON asterisk.users TO 'painel_rw'@'localhost';
        GRANT SELECT ON asterisk.queues_config TO 'painel_rw'@'localhost';
        GRANT SELECT ON asterisk.queues_details TO 'painel_rw'@'localhost';
@@ -86,6 +87,7 @@ my -e "GRANT ALL ON painel.* TO 'painel_rw'@'localhost';
        GRANT INSERT, UPDATE ON painel.config TO 'painel_web'@'localhost';
        GRANT INSERT ON painel.retorno_acao TO 'painel_web'@'localhost';
        GRANT INSERT, UPDATE, DELETE ON painel.usuarios TO 'painel_web'@'localhost';
+       GRANT INSERT ON painel.alteracao TO 'painel_web'@'localhost';
        FLUSH PRIVILEGES;"
 
 # ---- usuário do AMI só de consulta, restrito ao próprio servidor
@@ -113,7 +115,12 @@ fi
 install -m 644 coletor/coletor.py sql/schema.sql "$OPT/"
 install -m 600 cli/usuario.php "$OPT/"
 install -m 644 web/lib/lib.php "$OPT/web/"
+# ponte com o FreePBX: roda como o usuario do Apache (asterisk), que le /etc/freepbx.conf
+install -m 644 web/freepbx.php "$OPT/"
 install -m 644 web/public/*.php web/public/*.js web/public/*.css "$WWW/"
+# pacote "Ver tela" (TightVNC) que o supervisor baixa pelo painel
+python3 -c 'import sys, zipfile, os; z = zipfile.ZipFile(sys.argv[1], "w", zipfile.ZIP_DEFLATED); [z.write(os.path.join("ver-tela", f), f) for f in sorted(os.listdir("ver-tela"))]; z.close()' "$WWW/ver-tela.zip"
+chmod 644 "$WWW/ver-tela.zip"
 chmod 755 "$OPT" "$OPT/web" "$WWW"
 chmod 700 "$OPT/estado"
 

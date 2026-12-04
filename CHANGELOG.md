@@ -1,5 +1,42 @@
 # Histórico de versões
 
+## 1.15.0 — 2026-12-04
+
+**Aba Configurações, com filas e ramais gravados no FreePBX.**
+
+- **Aba Configurações** (Administrador e Supervisor), com menu lateral: **Limites e metas** (saiu do menu do Ao vivo; o
+  Supervisor muda os alertas das filas dele), **Filas**, **Ramais**, **Novo ramal**, **Usuários**, **Novo usuário** e
+  **Escutas de ligações** (Usuários só para o Administrador; saiu a aba Usuários).
+- **Ponte com o FreePBX** (`/opt/painel-telefonia/freepbx.php`, roda como o usuário do Apache): lê e grava ramais e
+  membros de fila no banco do FreePBX e aplica a configuração (`fwconsole reload`, como o "Apply Config"). O que muda no
+  painel aparece no FreePBX, e o que muda no FreePBX aparece no painel.
+- **Filas**: nome e membros de cada fila (só Administrador). Estratégia, destinos e música continuam no FreePBX.
+- **Ramais**: nome e tipo de cada ramal. **Novo ramal** (só Administrador): ramal, nome, senha (gerada se ficar em
+  branco) e tipo, criado pela API do módulo Core (o mesmo do "Quick Create Extension"). O tipo é o contexto do ramal; as
+  opções vêm de `ramal_contextos` no `painel.ini` (padrão `from-internal=SIP normal`).
+- **Ramais deixou de ser aba**: virou item do menu do **Ao vivo** (o link `#ramais` continua funcionando).
+- Auditoria: tabela `alteracao` (quem mudou fila ou ramal, quando e o quê).
+- Ligação entregue a um app ARI (`Stasis`): em Entrantes, **Atendida no app (Stasis)** ou **App (Stasis) não atendeu**.
+  A não atendida, que não gera CDR, é lida do CEL nos contextos de `contextos_stasis` (padrão vazio = desligado).
+
+**Também nesta versão:**
+
+- **Aba Ramais**: cartão por ramal com situação ao vivo (em ligação, tocando, chamando, livre, pausa, sem resposta,
+  offline), sentido e fila de origem, filas, recebidas/efetuadas hoje, "livre há" (laranja depois de 5 min livre;
+  vermelho piscando em ligação há mais de 30 min). Registro dos ramais por `PJSIPShowContacts`.
+- **Filas › Atendentes**: coluna "Ligação" (recebida pela fila X / efetuada / entre ramais).
+- **Chamadas ativas**: depois de uma transferência, mostra quem fala de verdade e "transferida por X".
+- **Dashboard**: filtro de filas com seleção múltipla, **aviso sonoro** por computador, TV reorganizado (ligações em
+  espera e filas), TV e topo contando só a fila escolhida, layout responsivo.
+- **Metas da operação**: base "elegíveis", taxa de atendimento, SLA de 30 s em todas as telas, ASA,
+  transferência com filas fora da meta, alertas próprios por fila; limites agrupados (comum / dashboard / ramais).
+- **Perfis** Administrador / Supervisor / Usuário.
+- **Ver tela (TightVNC)** ao lado de Escutar, com auditoria; pacote `ver-tela.zip` gerado pelo instalador; IP do ramal
+  pelo registro PJSIP.
+- **Saídas não completadas em 7 motivos** (Ninguém atendeu, Ocupado ou recusou, Fora de alcance, Número inválido, Erro
+  de discagem, Atendente desistiu cedo, Falha de operadora), com detalhe tronco a tronco e coluna "Chamou"; o histórico é
+  reclassificado na primeira coleta (colunas novas `saida.detalhe` e `saida.chamou`).
+
 ## 1.10.1 — 2026-12-01
 
 **Coletor: chamadas abandonadas na fila sem CDR passam a contar como entrantes.** Quando o cliente desiste na fila,

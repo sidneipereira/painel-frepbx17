@@ -7,6 +7,9 @@ O painel mostra números de clientes e nomes de atendentes. Trate-o como um sist
 - **Separação de privilégios no banco.** O coletor usa `painel_rw` (escreve no `painel`, só lê as tabelas
   do FreePBX que precisa). A web usa `painel_web`: só leitura, mais `INSERT/UPDATE` em `usuarios` e `INSERT`
   em `login_falha`.
+- **Gravação no FreePBX só pela ponte.** A web não tem acesso de escrita ao banco do FreePBX: as alterações de filas e
+  ramais (só administrador, `POST` com CSRF) passam por `/opt/painel-telefonia/freepbx.php`, fora da pasta pública,
+  que valida ramal, nome e contexto (só os de `ramal_contextos`), grava e registra na tabela `alteracao`.
 - **AMI restrito.** Usuário `painel` aceito só de `127.0.0.1`; a web só envia consultas. O privilégio `system`
   é exigido pelo Asterisk para `PJSIPShowEndpoint`; a senha fica em `painel.ini` (`root:asterisk`, 640).
 - **Configuração fora da pasta pública.** `/etc/painel-telefonia/` e `/opt/painel-telefonia/web/lib.php`.

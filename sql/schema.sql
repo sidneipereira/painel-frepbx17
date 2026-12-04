@@ -14,10 +14,12 @@ CREATE TABLE IF NOT EXISTS saida (
   resultado     VARCHAR(16)  NOT NULL,
   grupo         VARCHAR(12)  NOT NULL DEFAULT '',
   motivo        VARCHAR(80)  NOT NULL DEFAULT '',
+  detalhe       VARCHAR(255) NOT NULL DEFAULT '',
   causa         SMALLINT     NULL,
   sip           VARCHAR(64)  NOT NULL DEFAULT '',
   falha_tronco  VARCHAR(120) NOT NULL DEFAULT '',
   espera        INT          NOT NULL DEFAULT 0,
+  chamou        INT          NULL,
   duracao       INT          NOT NULL DEFAULT 0,
   KEY ix_inicio (inicio),
   KEY ix_num8 (num8),
@@ -157,4 +159,15 @@ CREATE TABLE IF NOT EXISTS ura (
   uniqueid   VARCHAR(40) NOT NULL DEFAULT '',
   KEY ix_inicio (inicio),
   KEY ix_canal (canal)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8;
+
+-- quem mudou o que pelo painel: filas e ramais do FreePBX
+CREATE TABLE IF NOT EXISTS alteracao (
+  id       INT           NOT NULL AUTO_INCREMENT PRIMARY KEY,
+  ts       DATETIME      NOT NULL,
+  usuario  VARCHAR(40)   NOT NULL DEFAULT '',
+  ip       VARCHAR(45)   NOT NULL DEFAULT '',
+  objeto   VARCHAR(40)   NOT NULL DEFAULT '',
+  texto    VARCHAR(1000) NOT NULL DEFAULT '',
+  KEY ix_ts (ts)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8;
