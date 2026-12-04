@@ -8,11 +8,11 @@ O botão **🖥 Ver tela** aparece no painel ao lado de **🎧 Escutar**, para q
 
 1. No clique, o painel pergunta ao PBX em que IP o ramal está registrado. O telefone do operador (MicroSIP
    ou um softphone no navegador) roda no próprio computador, então o IP do ramal é o IP do computador dele.
-2. O acesso fica registrado na auditoria **Usuários › Escutas de ligações**: "tela aberta (IP)".
+2. O acesso fica registrado na auditoria **Configurações › Escutas de ligações**: "tela aberta (IP)".
 3. O navegador abre o link `painelvnc://<ip>/?viewer=<caminho>&s=<senha>`, que este pacote registra no Windows e
    que chama o `tvnviewer.exe -host=<ip> -port=5900 -password=<senha>`.
 
-**Senha do VNC:** uma só para todos os acessos, definida pelo **Administrador** em Ao vivo › Limites e metas ›
+**Senha do VNC:** uma só para todos os acessos, definida pelo **Administrador** em Configurações › Limites e metas ›
 Ver tela. Ela não aparece em nenhuma tela; vai no link só no momento do clique, para quem tem permissão de escuta,
 e o acesso fica na auditoria. O Supervisor usa sem ver. Limite honesto: quem tem a permissão e conhece as ferramentas
 do navegador consegue ver a senha no link, e ela aparece na linha de comando do tvnviewer (é como o TightVNC recebe
@@ -24,7 +24,7 @@ O abridor só aceita IPs da rede interna (10.x, 172.16–31.x, 192.168.x) e só 
 
 1. Tenha o **TightVNC Viewer** instalado. O abridor procura o `tvnviewer.exe` nesta ordem: caminho do painel,
    caminho do configurar.cmd, `C:\Program Files\TightVNC`, `C:\Program Files (x86)\TightVNC`.
-2. Baixe o pacote pelo painel (link **baixar o ver-tela** no aviso do botão ou em Limites e metas), descompacte e
+2. Baixe o pacote pelo painel (link **baixar o ver-tela** no aviso do botão ou em Configurações › Limites e metas), descompacte e
    dê dois cliques em **instalar.cmd**. Não pergunta nada.
 3. No painel, clique em **Ver tela**. Na primeira vez o navegador pergunta se pode abrir o link:
    marque **Sempre permitir** e confirme.
@@ -35,7 +35,7 @@ tem o ver-tela).
 Não precisa de administrador: o registro é só para o usuário atual do Windows.
 ## Trocar o caminho do tvnviewer, a porta ou a senha
 
-**Caminho do tvnviewer pelo painel** (Administrador e Supervisor): Ao vivo › Limites e metas › **Ver tela (TightVNC)**.
+**Caminho do tvnviewer pelo painel** (Administrador e Supervisor): Configurações › Limites e metas › **Ver tela (TightVNC)**.
 
 - **Só para mim**: o caminho que vale para você, em qualquer computador.
 - **Padrão para todos** (só Administrador): vale para quem não definiu o próprio.

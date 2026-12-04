@@ -36,7 +36,7 @@ Imagens geradas com dados fictícios (números, nomes, filas e troncos de exempl
 
 ![Filas](docs/img/filas.png)
 
-**Escuta de ligações**: botão ao lado do atendente em conversa; o ramal do supervisor toca e ele só ouve.
+**Escuta de ligações** e **Ver tela**: botões ao lado do atendente; na escuta, o ramal do supervisor toca e ele só ouve; o Ver tela abre a tela do computador do operador no TightVNC Viewer.
 
 ![Escuta](docs/img/escuta.png)
 
@@ -115,6 +115,23 @@ ao lado de cada atendente em conversa. O painel liga para o ramal informado pelo
 ouve a ligação sem poder falar e sem o atendente ser avisado. Cada pedido fica registrado e aparece ao
 administrador em Configurações › Escutas de ligações. Confira as regras da sua empresa e a LGPD antes de ligar: em geral o cliente e
 os atendentes devem saber que as ligações podem ser monitoradas (por exemplo, no aviso da URA).
+
+### Ver tela (TightVNC)
+
+Ao lado de **Escutar** fica o botão **Ver tela**, para quem tem a permissão de escuta: nos cartões de
+**Ao vivo › Ramais** (ramal registrado) e na tabela de atendentes da aba **Filas** (atendente online). No clique, o
+painel pergunta ao PBX em que IP o ramal está registrado (`PJSIPShowContacts`) e abre o **TightVNC Viewer** no
+computador do supervisor apontando para esse IP: o softphone do operador roda no computador dele, então o IP do
+ramal é o IP da máquina. Cada acesso fica na auditoria (Configurações › Escutas de ligações: "tela aberta").
+
+- O instalador gera o pacote `ver-tela.zip`, que o supervisor baixa pelo próprio painel e instala uma vez no
+  computador dele (`instalar.cmd`, sem administrador): ele registra o link `painelvnc://` no Windows.
+- A senha do VNC e o caminho do `tvnviewer.exe` ficam em **Configurações › Limites e metas › Ver tela** (senha só
+  pelo Administrador; o Supervisor usa sem ver).
+- O abridor só aceita IPs de rede interna e só executa um arquivo `tvnviewer.exe`.
+- Os computadores dos operadores precisam do **TightVNC Server** com a porta 5900 liberada para o supervisor.
+
+Detalhes, limites e problemas comuns em [ver-tela/LEIA-ME.md](ver-tela/LEIA-ME.md).
 
 A aba **Análise** é liberada por usuário (marque "Análise" em Telas); administradores já a veem.
 Um usuário comum pode ser limitado a algumas filas: ele passa a ver só as entrantes dessas filas, as saídas

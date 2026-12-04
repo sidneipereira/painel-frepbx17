@@ -1,7 +1,7 @@
 # Indicadores da aba Ao vivo (modo Supervisor e modo TV)
 
 Nenhum número é inventado: sem dado, a tela mostra "—", "Sem medição" ou "Não integrado".
-Os limites são configuráveis em **Ao vivo › Limites e metas** (só para o administrador). Eles ficam na tabela `painel.config` (`lim.*`); se não houver valor salvo, valem os padrões de `limites_def()` em `web/lib/lib.php`.
+Os limites são configuráveis em **Configurações › Limites e metas** (Administrador; o Supervisor, só nas filas dele). Eles ficam na tabela `painel.config` (`lim.*`); se não houver valor salvo, valem os padrões de `limites_def()` em `web/lib/lib.php`.
 
 ## Fontes de dados
 

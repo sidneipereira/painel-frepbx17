@@ -1,6 +1,6 @@
 ﻿# Abre a tela de um operador no TightVNC a partir do link do Painel de Telefonia:
 #   painelvnc://<ip>/?viewer=<caminho do tvnviewer.exe>&s=<senha do VNC em base64>
-# viewer e s sao definidos pelo Administrador no painel (Ao vivo > Limites e metas > Ver tela).
+# viewer e s sao definidos pelo Administrador no painel (Configuracoes > Limites e metas > Ver tela).
 # Chamado pelo Windows (protocolo registrado por instalar.ps1). Sem viewer/s no link, usa o que foi configurado neste
 # computador por configurar.cmd (senha guardada pelo Windows com DPAPI).
 param([string]$Url)
@@ -41,7 +41,7 @@ $candidatos += @("$env:ProgramFiles\TightVNC\tvnviewer.exe", "${env:ProgramFiles
 $viewer = $candidatos | Where-Object { Viewer-Valido $_ } | Select-Object -First 1
 if (-not $viewer) {
     Falha ("Não achei o TightVNC Viewer (tvnviewer.exe) neste computador. Procurei em:`n`n" + (($candidatos | Select-Object -Unique) -join "`n") +
-           "`n`nInstale o TightVNC Viewer ou ajuste o caminho em Ao vivo > Limites e metas > Ver tela.")
+           "`n`nInstale o TightVNC Viewer ou ajuste o caminho em Configuracoes > Limites e metas > Ver tela.")
 }
 
 # senha: a do painel (Administrador); sem ela, a guardada neste computador

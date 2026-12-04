@@ -81,7 +81,7 @@ function pode($aba) {
 }
 
 // Limites e metas do painel (cores de alerta, SLA). Valor padrao aqui; o administrador muda na tela
-// (Ao vivo > Limites e metas), gravado na tabela config com a chave "lim.<nome>".
+// (Configuracoes > Limites e metas), gravado na tabela config com a chave "lim.<nome>".
 // nome => array(padrao, rotulo, unidade, minimo, maximo, explicacao, grupo)
 // unidade 'filas' = lista de codigos de fila separados por virgula (texto, sem minimo/maximo)
 // Comparacao: limites 'acima de' contam so o que passa do valor; 'a partir de' contam o proprio valor. Ver docs/INDICADORES.md.

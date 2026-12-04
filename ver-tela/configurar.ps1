@@ -41,8 +41,8 @@ while ($true) {
     $mostra = if ($atual) { $atual + $(if (Test-Path $atual) { '' } else { '  (NÃO ENCONTRADO)' }) } else { '(não definido)' }
     Write-Host "Caminho do tvnviewer.exe: $mostra"
     $r = (Read-Host '  Enter = manter · P = procurar o arquivo · - = nenhum (usar o do painel) · ou digite o caminho').Trim().Trim('"')
-    if ($r -eq '-') { $viewer = ''; Write-Host '  Sem caminho neste computador: vale o definido no painel (Limites e metas > Ver tela).'; break }
-    if ($r -eq '' -and -not $atual) { $viewer = ''; Write-Host '  Sem caminho neste computador: vale o definido no painel (Limites e metas > Ver tela).'; break }
+    if ($r -eq '-') { $viewer = ''; Write-Host '  Sem caminho neste computador: vale o definido no painel (Configuracoes > Limites e metas > Ver tela).'; break }
+    if ($r -eq '' -and -not $atual) { $viewer = ''; Write-Host '  Sem caminho neste computador: vale o definido no painel (Configuracoes > Limites e metas > Ver tela).'; break }
     if ($r -eq '') { $novo = $atual }
     elseif ($r -match '^[pP]$') { $novo = Escolhe-Arquivo $atual; if (-not $novo) { continue } }
     else { $novo = $r }

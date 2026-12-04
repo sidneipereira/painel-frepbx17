@@ -1,6 +1,6 @@
 ﻿# Instala o "Ver tela" do Painel de Telefonia neste computador (so para o usuario atual, sem administrador).
 # Registra o link painelvnc:// para o painel abrir o TightVNC. O caminho do tvnviewer e a senha vem do painel
-# (Administrador: Ao vivo > Limites e metas > Ver tela). Para usar outros so neste computador: configurar.cmd.
+# (Administrador: Configuracoes > Limites e metas > Ver tela). Para usar outros so neste computador: configurar.cmd.
 $ErrorActionPreference = 'Stop'
 $aqui = Split-Path -Parent $MyInvocation.MyCommand.Path
 $dir = Join-Path $env:APPDATA 'PainelVNC'
